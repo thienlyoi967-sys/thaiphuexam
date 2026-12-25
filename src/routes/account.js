@@ -103,3 +103,147 @@ route('POST', '/api/auth/login', {}, async ({ req, res, body, ip }) => {
     const step = verifyTotp(user.totp_secret, body.code, user.totp_last_step);
     if (!step) throw new HttpError(401, 'Mã xác thực không đúng hoặc đã dùng.');
     if (hasSupabaseAuth()) {
+      await sbRequest('users', { method: 'PATCH', query: `id=eq.${enc(user.id)}`, body: { totp_last_step: step }, prefer: 'return=minimal' });
+    } else {
+      run('UPDATE users SET totp_last_step=? WHERE id=?', step, user.id);
+    }
+  }
+  await createSession(req, res, user.id);
+  return { user: publicUser(user) };
+});
+
+route('POST', '/api/auth/logout', {}, async ({ req, res }) => {
+  await destroySession(req, res);
+  return { ok: true };
+});
+
+route('PATCH', '/api/account', { auth: true }, async ({ user, body }) => {
+  const name = body.name === undefined ? user.name : str(body.name, { min: 2, max: 60, name: 'Họ tên' });
+  const level = pickLevel(body.level, user.level);
+  let avatar = user.avatar;
+  if (body.avatar === null) avatar = null;
+  else if (body.avatar) { parseImage(body.avatar, 120 * 1024); avatar = body.avatar; }
+
+  if (hasSupabaseAuth()) {
+    const rows = await sbRequest('users', {
+      method: 'PATCH',
+      query: `id=eq.${enc(user.id)}`,
+      body: { name, level, avatar },
+      prefer: 'return=representation'
+    });
+    return { user: publicUser(rows?.[0] || { ...user, name, level, avatar }) };
+  }
+
+  run('UPDATE users SET name=?, level=?, avatar=? WHERE id=?', name, level, avatar, user.id);
+  return { user: publicUser(get('SELECT * FROM users WHERE id=?', user.id)) };
+});
+
+route('PATCH', '/api/account/settings', { auth: true }, async ({ user, body }) => {
+  const s = settingsOf(user);
+  if (['navy', 'light', 'dark'].includes(body.theme)) s.theme = body.theme;
+  if (['vi', 'en'].includes(body.language)) s.language = body.language;
+  for (const k of ['saveHistory', 'pdfExport', 'notifyStudy', 'notifyFeature', 'notifyPromo']) {
+    if (typeof body[k] === 'boolean') s[k] = body[k];
+  }
+  if (/^([01]\d|2[0-3]):[0-5]\d$/.test(body.reminderTime || '')) s.reminderTime = body.reminderTime;
+  if (Number.isInteger(body.seenAnnouncement)) s.seenAnnouncement = body.seenAnnouncement;
+
+  if (hasSupabaseAuth()) {
+    await sbRequest('users', {
+      method: 'PATCH',
+      query: `id=eq.${enc(user.id)}`,
+      body: { settings: JSON.stringify(s) },
+      prefer: 'return=minimal'
+    });
+  } else {
+    run('UPDATE users SET settings=? WHERE id=?', JSON.stringify(s), user.id);
+  }
+  return { settings: s };
+});
+
+async function requirePassword(user, password) {
+  rateLimit(`pw:${user.id}`, 10, 600_000);
+  if (!(await verifyPassword(password || '', user.pass_hash))) throw new HttpError(400, 'Mật khẩu hiện tại không đúng.');
+}
+
+route('POST', '/api/account/password', { auth: true }, async ({ req, res, user, body }) => {
+  await requirePassword(user, body.current);
+  checkPasswordRules(body.next);
+  const hash = await hashPassword(body.next);
+  if (hasSupabaseAuth()) {
+    await sbRequest('users', { method: 'PATCH', query: `id=eq.${enc(user.id)}`, body: { pass_hash: hash }, prefer: 'return=minimal' });
+    await sbRequest('sessions', { method: 'DELETE', query: `user_id=eq.${enc(user.id)}` });
+  } else {
+    run('UPDATE users SET pass_hash=? WHERE id=?', hash, user.id);
+    run('DELETE FROM sessions WHERE user_id=?', user.id);
+  }
+  await createSession(req, res, user.id);
+  return { ok: true };
+});
+
+route('POST', '/api/account/2fa/setup', { auth: true }, async ({ user, body }) => {
+  if (user.totp_enabled) throw new HttpError(400, 'Xác thực 2 lớp đã được bật.');
+  await requirePassword(user, body.password);
+  const secret = newTotpSecret();
+  if (hasSupabaseAuth()) {
+    await sbRequest('users', { method: 'PATCH', query: `id=eq.${enc(user.id)}`, body: { totp_secret: secret }, prefer: 'return=minimal' });
+  } else {
+    run('UPDATE users SET totp_secret=? WHERE id=?', secret, user.id);
+  }
+  const uri = `otpauth://totp/${encodeURIComponent('Thaiphu Exam:' + user.email)}?secret=${secret}&issuer=${encodeURIComponent('Thaiphu Exam')}`;
+  return { secret, uri };
+});
+
+route('POST', '/api/account/2fa/enable', { auth: true }, async ({ user, body }) => {
+  rateLimit(`2fa:${user.id}`, 10, 600_000);
+  const step = user.totp_secret && verifyTotp(user.totp_secret, body.code);
+  if (!step) throw new HttpError(400, 'Mã xác thực không đúng hoặc đã dùng.');
+  if (hasSupabaseAuth()) {
+    await sbRequest('users', { method: 'PATCH', query: `id=eq.${enc(user.id)}`, body: { totp_enabled: 1, totp_last_step: step }, prefer: 'return=minimal' });
+  } else {
+    run('UPDATE users SET totp_enabled=1, totp_last_step=? WHERE id=?', step, user.id);
+  }
+  return { ok: true };
+});
+
+route('POST', '/api/account/2fa/disable', { auth: true }, async ({ user, body }) => {
+  await requirePassword(user, body.password);
+  if (hasSupabaseAuth()) {
+    await sbRequest('users', { method: 'PATCH', query: `id=eq.${enc(user.id)}`, body: { totp_enabled: 0, totp_secret: null, totp_last_step: 0 }, prefer: 'return=minimal' });
+  } else {
+    run('UPDATE users SET totp_enabled=0, totp_secret=NULL, totp_last_step=0 WHERE id=?', user.id);
+  }
+  return { ok: true };
+});
+
+route('POST', '/api/account/logout-others', { auth: true }, async ({ user, sessionHash }) => {
+  if (hasSupabaseAuth()) {
+    const rows = await sbRequest('sessions', {
+      method: 'DELETE',
+      query: `user_id=eq.${enc(user.id)}&token_hash=neq.${enc(sessionHash)}`,
+      prefer: 'return=representation'
+    });
+    return { removed: rows?.length || 0 };
+  }
+  const r = run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', user.id, sessionHash);
+  return { removed: Number(r.changes) };
+});
+
+route('POST', '/api/account/delete', { auth: true }, async ({ req, res, user, body }) => {
+  await requirePassword(user, body.password);
+  if (hasSupabaseAuth()) {
+    if (user.role === 'admin') {
+      const admins = await sbRequest('users', { query: `role=eq.admin&select=id` });
+      if ((admins?.length || 0) <= 1) throw new HttpError(400, 'Không thể xóa quản trị viên duy nhất.');
+    }
+    await destroySession(req, res);
+    await sbRequest('users', { method: 'DELETE', query: `id=eq.${enc(user.id)}` });
+    return { ok: true };
+  }
+  if (user.role === 'admin' && get("SELECT COUNT(*) n FROM users WHERE role='admin'").n <= 1) {
+    throw new HttpError(400, 'Không thể xóa quản trị viên duy nhất.');
+  }
+  await destroySession(req, res);
+  run('DELETE FROM users WHERE id=?', user.id);
+  return { ok: true };
+});
