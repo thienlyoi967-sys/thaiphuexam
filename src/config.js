@@ -17,8 +17,8 @@ export const config = {
   provider: env('AI_PROVIDER').toLowerCase(),
   model: env('AI_MODEL'),
   dailyLimit: Number(env('DAILY_AI_LIMIT', '50')),
-  // Điều khoản Gemini API cấm dùng cho ứng dụng mà người dưới 18 tuổi có thể truy cập,
-  // nên Gemini chỉ bật khi người vận hành tự xác nhận chỉ có người từ 18 tuổi dùng.
+  supabaseUrl: env('SUPABASE_URL') || env('VITE_SUPABASE_URL'),
+  supabaseServiceKey: env('SUPABASE_SERVICE_ROLE_KEY'),
   adultsOnly: env('GEMINI_CHI_NGUOI_TU_18', '0') === '1',
   keys: {
     gemini: env('GEMINI_API_KEY'),
