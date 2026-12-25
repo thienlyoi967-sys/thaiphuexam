@@ -3,11 +3,13 @@ import { promisify } from 'node:util';
 import { get, run } from './db.js';
 import { config } from './config.js';
 import { isHttps, parseCookies, HttpError } from './http.js';
+import { hasSupabaseAuth, sbRequest } from './supabase.js';
 
 const scrypt = promisify(crypto.scrypt);
 const SCRYPT = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 const COOKIE = 'tp_session';
+const enc = (v) => encodeURIComponent(String(v));
 
 export async function hashPassword(password) {
   const salt = crypto.randomBytes(16);
@@ -34,27 +36,66 @@ function setCookie(req, res, value, maxAgeSec) {
   res.setHeader('Set-Cookie', `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${isHttps(req) ? '; Secure' : ''}`);
 }
 
-export function createSession(req, res, userId) {
+export async function createSession(req, res, userId) {
   const token = crypto.randomBytes(32).toString('base64url');
   const now = Date.now();
-  run('DELETE FROM sessions WHERE expires_at < ?', now);
-  run('INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)', sha256(token), userId, now, now + SESSION_MS);
-  run('UPDATE users SET last_login_at=? WHERE id=?', now, userId);
+  const hash = sha256(token);
+
+  if (hasSupabaseAuth()) {
+    await sbRequest('sessions', { method: 'DELETE', query: `expires_at=lt.${now}` });
+    await sbRequest('sessions', {
+      method: 'POST',
+      body: { token_hash: hash, user_id: userId, created_at: now, expires_at: now + SESSION_MS },
+      prefer: 'return=minimal'
+    });
+    await sbRequest('users', {
+      method: 'PATCH',
+      query: `id=eq.${enc(userId)}`,
+      body: { last_login_at: now },
+      prefer: 'return=minimal'
+    });
+  } else {
+    run('DELETE FROM sessions WHERE expires_at < ?', now);
+    run('INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)', hash, userId, now, now + SESSION_MS);
+    run('UPDATE users SET last_login_at=? WHERE id=?', now, userId);
+  }
   setCookie(req, res, token, SESSION_MS / 1000);
 }
 
-export function currentSession(req) {
+export async function currentSession(req) {
   const token = parseCookies(req)[COOKIE];
   if (!token) return null;
   const hash = sha256(token);
+  const now = Date.now();
+
+  if (hasSupabaseAuth()) {
+    const rows = await sbRequest('sessions', {
+      query: `token_hash=eq.${enc(hash)}&expires_at=gt.${now}&select=user_id`
+    });
+    const sid = rows?.[0]?.user_id;
+    if (!sid) return null;
+    const users = await sbRequest('users', {
+      query: `id=eq.${enc(sid)}&status=eq.active&select=*&limit=1`
+    });
+    const user = users?.[0];
+    return user ? { user, hash } : null;
+  }
+
   const user = get(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
-                    WHERE s.token_hash=? AND s.expires_at>? AND u.status='active'`, hash, Date.now());
+                    WHERE s.token_hash=? AND s.expires_at>? AND u.status='active'`, hash, now);
   return user ? { user, hash } : null;
 }
 
-export function destroySession(req, res) {
+export async function destroySession(req, res) {
   const token = parseCookies(req)[COOKIE];
-  if (token) run('DELETE FROM sessions WHERE token_hash=?', sha256(token));
+  if (token) {
+    const hash = sha256(token);
+    if (hasSupabaseAuth()) {
+      await sbRequest('sessions', { method: 'DELETE', query: `token_hash=eq.${enc(hash)}` });
+    } else {
+      run('DELETE FROM sessions WHERE token_hash=?', hash);
+    }
+  }
   setCookie(req, res, '', 0);
 }
 
@@ -98,6 +139,31 @@ export async function ensureAdmin() {
   const { adminEmail: email, adminPassword: password } = config;
   if (!email || !password) return;
   if (password.length < 8) return console.warn('[!] ADMIN_PASSWORD phải có ít nhất 8 ký tự — chưa tạo tài khoản quản trị.');
+
+  if (hasSupabaseAuth()) {
+    const rows = await sbRequest('users', { query: `email=eq.${enc(email)}&select=id,role&limit=1` });
+    const existing = rows?.[0];
+    if (existing?.role === 'admin') return;
+    const hash = await hashPassword(password);
+    if (existing) {
+      await sbRequest('users', {
+        method: 'PATCH',
+        query: `id=eq.${enc(existing.id)}`,
+        body: { role: 'admin', status: 'active', pass_hash: hash, totp_enabled: 0, totp_secret: null },
+        prefer: 'return=minimal'
+      });
+      await sbRequest('sessions', { method: 'DELETE', query: `user_id=eq.${enc(existing.id)}` });
+    } else {
+      await sbRequest('users', {
+        method: 'POST',
+        body: { email, name: 'Quản trị viên', pass_hash: hash, role: 'admin', created_at: Date.now() },
+        prefer: 'return=minimal'
+      });
+    }
+    console.log(`[✓] Đã đồng bộ tài khoản quản trị trên Supabase: ${email}`);
+    return;
+  }
+
   const existing = get('SELECT id, role FROM users WHERE email=?', email);
   if (existing?.role === 'admin') return;
   const hash = await hashPassword(password);
