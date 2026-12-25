@@ -1,0 +1,13 @@
+{
+  "name": "thaiphu-exam",
+  "version": "1.0.0",
+  "description": "Thaiphu Exam - Nền tảng học tập AI cho học sinh Việt Nam",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server.js"
+  }
+}
