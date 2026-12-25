@@ -19,7 +19,7 @@ async function handleApi(req, res, url) {
   const match = matchRoute(req.method, url.pathname);
   if (!match) throw new HttpError(404, 'Không tìm thấy API.');
   checkOrigin(req);
-  const session = currentSession(req);
+  const session = await currentSession(req);
   if (match.options.auth && !session) throw new HttpError(401, 'Vui lòng đăng nhập để tiếp tục.');
   if (match.options.admin && session.user.role !== 'admin') throw new HttpError(403, 'Bạn không có quyền truy cập.');
   const body = req.method === 'GET' ? {} : await readJson(req, match.options.bodyLimit || 256 * 1024);
@@ -54,4 +54,9 @@ server.listen(config.port, config.host, () => {
   }
   console.log(ai.ready ? `  AI: ${ai.provider} · ${ai.model}` : '  [!] Chưa có API key AI — xem tệp .env.example');
 });
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(0));
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    server.close(() => process.exit(0));
+  });
+}
