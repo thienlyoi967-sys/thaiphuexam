@@ -1,6 +1,7 @@
 import { config } from './config.js';
 import { get, run, getConfig } from './db.js';
 import { HttpError, rateLimit } from './http.js';
+import { hasSupabaseAuth, sbRequest } from './supabase.js';
 
 export const PROVIDERS = {
   anthropic: { label: 'Anthropic Claude', model: 'claude-sonnet-5-6' },
@@ -28,7 +29,13 @@ export function dayStart(now = Date.now()) {
   return Math.floor((now + offset) / 86400000) * 86400000 - offset;
 }
 
-export const usedToday = (userId) => get('SELECT COUNT(*) n FROM usage_log WHERE user_id=? AND ok=1 AND created_at>=?', userId, dayStart()).n;
+export const usedToday = (userId) => {
+  try {
+    return get('SELECT COUNT(*) n FROM usage_log WHERE user_id=? AND ok=1 AND created_at>=?', userId, dayStart())?.n ?? 0;
+  } catch {
+    return 0;
+  }
+};
 
 const active = new Map(); // số yêu cầu AI đang chạy của mỗi người
 
@@ -133,6 +140,25 @@ const STATUS_MESSAGES = {
   429: 'Dịch vụ AI đang quá tải hoặc đã hết hạn mức. Hãy thử lại sau.'
 };
 
+async function recordUsage(entry) {
+  if (hasSupabaseAuth()) {
+    try {
+      await sbRequest('usage_log', { method: 'POST', body: entry, prefer: 'return=minimal' });
+      return;
+    } catch {
+      // Bỏ qua nếu bảng usage_log trên Supabase chưa tạo.
+    }
+  }
+  try {
+    run(
+      'INSERT INTO usage_log(user_id,kind,provider,model,ok,error,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?)',
+      entry.user_id, entry.kind, entry.provider, entry.model, entry.ok, entry.error, entry.duration_ms, entry.created_at
+    );
+  } catch (err) {
+    console.warn('[usage_log]', err.message);
+  }
+}
+
 /**
  * Gọi AI và trả kết quả theo luồng.
  * messages: [{ role:'user'|'assistant', text, image?:{mime,base64} }]
@@ -182,8 +208,16 @@ export async function askAI({ userId, kind, system, messages, onDelta, signal })
     console.error('[AI]', err);
     throw new HttpError(502, timeout.aborted ? 'AI phản hồi quá lâu. Hãy thử lại.' : 'Không kết nối được dịch vụ AI. Hãy thử lại.');
   } finally {
-    run('INSERT INTO usage_log(user_id,kind,provider,model,ok,error,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?)',
-      userId, kind, ai.provider, ai.model, failure && !signal?.aborted ? 0 : 1, failure?.slice(0, 300) ?? null, Date.now() - started, Date.now());
+    await recordUsage({
+      user_id: userId,
+      kind,
+      provider: ai.provider,
+      model: ai.model,
+      ok: failure && !signal?.aborted ? 0 : 1,
+      error: failure?.slice(0, 300) ?? null,
+      duration_ms: Date.now() - started,
+      created_at: Date.now()
+    });
   }
 }
 
@@ -218,4 +252,4 @@ ${o.hasImage ? '## Đề bài\n(chép lại đề trong ảnh)\n' : ''}## Phân 
 export const tutorPrompt = (o) => `${baseRules(o)}
 Nhiệm vụ: trò chuyện như một gia sư kiên nhẫn. Giải thích dễ hiểu, có ví dụ, khuyến khích người học tự suy nghĩ; khi các em cần lời giải đầy đủ thì trình bày đủ. Trả lời gọn, đúng trọng tâm câu hỏi.`;
 
-export const OCR_PROMPT = 'Bạn là công cụ OCR. Chép lại CHÍNH XÁC toàn bộ chữ trong ảnh (tiếng Việt hoặc tiếng Anh), giữ nguyên xuống dòng và thứ tự câu. Công thức viết bằng LaTeX trong $...$. Không giải bài, không thêm nhận xét. Nếu không có chữ, trả lời đúng một dòng: (không nhận dạng được chữ)';
+export const OCR_PROMPT = 'Bạn là công cụ OCR. Chép lại CHÍNH XÁC toàn bộ chữ trong ảnh (tiếng Việt hoặc tiếng Anh, công thức toán/lý/hóa nếu có). Không thêm lời bình luận hay giải thích.';
