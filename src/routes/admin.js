@@ -5,10 +5,44 @@ import { hashPassword } from '../auth.js';
 import { PROVIDERS, aiSettings, askAI, dayStart } from '../ai.js';
 import { config } from '../config.js';
 import { str } from './common.js';
+import { hasSupabaseAuth, sbRequest } from '../supabase.js';
 
 const admin = { auth: true, admin: true };
 
-route('GET', '/api/admin/stats', admin, () => {
+async function sbSafeGet(path) {
+  try {
+    const data = await sbRequest(path, { method: 'GET' });
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    console.error('[admin supabase]', path, err?.message || err);
+    return null;
+  }
+}
+
+function mapSupabaseUser(u) {
+  return {
+    id: u.id,
+    email: u.email || '',
+    name: u.name || u.full_name || u.display_name || (u.email ? u.email.split('@')[0] : 'Người dùng'),
+    role: u.role || 'user',
+    status: u.status || 'active',
+    level: u.level || '',
+    createdAt: u.created_at ?? null,
+    lastLoginAt: u.last_login_at ?? u.updated_at ?? null,
+    solutions: Number(u.solutions_count ?? u.solutions ?? 0),
+    requests: Number(u.requests_count ?? u.requests ?? 0)
+  };
+}
+
+async function fetchSupabaseUsers() {
+  for (const table of ['profiles', 'users']) {
+    const rows = await sbSafeGet(`${table}?select=*&limit=500`);
+    if (rows !== null) return { table, rows };
+  }
+  return { table: null, rows: [] };
+}
+
+route('GET', '/api/admin/stats', admin, async () => {
   const today = dayStart();
   const count = (sql, ...p) => get(sql, ...p).n;
   const days = [];
@@ -16,11 +50,26 @@ route('GET', '/api/admin/stats', admin, () => {
     const from = today - i * 86400000;
     days.push({ from, requests: count('SELECT COUNT(*) n FROM usage_log WHERE created_at>=? AND created_at<?', from, from + 86400000) });
   }
+
+  let usersCount = count('SELECT COUNT(*) n FROM users');
+  let solutionsCount = count('SELECT COUNT(*) n FROM solutions');
+  let newTodayCount = count('SELECT COUNT(*) n FROM users WHERE created_at>=?', today);
+
+  if (hasSupabaseAuth()) {
+    const { rows: sbUsers } = await fetchSupabaseUsers();
+    if (sbUsers.length) {
+      usersCount = sbUsers.length;
+      newTodayCount = sbUsers.filter((u) => Number(u.created_at) >= today).length;
+    }
+    const sbSolutions = await sbSafeGet('solutions?select=id&limit=1000');
+    if (sbSolutions !== null) solutionsCount = sbSolutions.length;
+  }
+
   return {
-    users: count('SELECT COUNT(*) n FROM users'),
-    newToday: count('SELECT COUNT(*) n FROM users WHERE created_at>=?', today),
+    users: usersCount,
+    newToday: newTodayCount,
     activeToday: count('SELECT COUNT(DISTINCT user_id) n FROM usage_log WHERE created_at>=?', today),
-    solutions: count('SELECT COUNT(*) n FROM solutions'),
+    solutions: solutionsCount,
     conversations: count("SELECT COUNT(*) n FROM conversations WHERE kind='tutor'"),
     requestsToday: count('SELECT COUNT(*) n FROM usage_log WHERE created_at>=?', today),
     errorsToday: count('SELECT COUNT(*) n FROM usage_log WHERE ok=0 AND created_at>=?', today),
@@ -29,9 +78,25 @@ route('GET', '/api/admin/stats', admin, () => {
   };
 });
 
-route('GET', '/api/admin/users', admin, ({ query }) => {
-  const q = `%${String(query.get('q') || '').trim().slice(0, 80).replace(/[\\%_]/g, '\\$&')}%`;
+route('GET', '/api/admin/users', admin, async ({ query }) => {
+  const rawQ = String(query.get('q') || '').trim().slice(0, 80);
   const offset = Math.max(0, Number(query.get('offset')) || 0);
+
+  if (hasSupabaseAuth()) {
+    const { rows: sbUsers } = await fetchSupabaseUsers();
+    if (sbUsers.length) {
+      const needle = rawQ.toLowerCase();
+      const filtered = sbUsers
+        .map(mapSupabaseUser)
+        .filter((u) => !needle || u.email.toLowerCase().includes(needle) || u.name.toLowerCase().includes(needle));
+      return {
+        total: filtered.length,
+        items: filtered.slice(offset, offset + 20)
+      };
+    }
+  }
+
+  const q = `%${rawQ.replace(/[\\%_]/g, '\\$&')}%`;
   const where = "WHERE email LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'";
   return {
     total: get(`SELECT COUNT(*) n FROM users ${where}`, q, q).n,
@@ -49,7 +114,24 @@ function target(user, id) {
   return row;
 }
 
-route('PATCH', '/api/admin/users/:id', admin, ({ user, params, body }) => {
+route('PATCH', '/api/admin/users/:id', admin, async ({ user, params, body }) => {
+  if (hasSupabaseAuth()) {
+    const patch = {};
+    if (['active', 'locked'].includes(body.status)) patch.status = body.status;
+    if (['user', 'admin'].includes(body.role)) patch.role = body.role;
+    if (Object.keys(patch).length) {
+      for (const table of ['profiles', 'users']) {
+        try {
+          await sbRequest(`${table}?id=eq.${encodeURIComponent(params.id)}`, {
+            method: 'PATCH',
+            body: patch,
+            prefer: 'return=minimal'
+          });
+          return { ok: true };
+        } catch {}
+      }
+    }
+  }
   target(user, params.id);
   if (['active', 'locked'].includes(body.status)) {
     run('UPDATE users SET status=? WHERE id=?', body.status, params.id);
@@ -67,7 +149,15 @@ route('POST', '/api/admin/users/:id/reset-password', admin, async ({ user, param
   return { password };
 });
 
-route('DELETE', '/api/admin/users/:id', admin, ({ user, params }) => {
+route('DELETE', '/api/admin/users/:id', admin, async ({ user, params }) => {
+  if (hasSupabaseAuth()) {
+    for (const table of ['profiles', 'users']) {
+      try {
+        await sbRequest(`${table}?id=eq.${encodeURIComponent(params.id)}`, { method: 'DELETE' });
+        return { ok: true };
+      } catch {}
+    }
+  }
   target(user, params.id);
   run('DELETE FROM users WHERE id=?', params.id);
   return { ok: true };
