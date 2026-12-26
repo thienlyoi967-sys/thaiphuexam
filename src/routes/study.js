@@ -2,8 +2,56 @@ import { get, all, run, pruneImages } from '../db.js';
 import { route, openStream, rateLimit, HttpError } from '../http.js';
 import { acquireAI, askAI, solvePrompt, tutorPrompt, OCR_PROMPT } from '../ai.js';
 import { str, pickSubject, pickLevel, parseImage, saveImage, loadImage, settingsOf } from './common.js';
+import { hasSupabaseAuth, sbRequest } from '../supabase.js';
 
 const BIG = 7 * 1024 * 1024;
+
+function toBase64Data(image) {
+  const raw = image?.data ?? image?.base64;
+  if (!raw) return null;
+  if (Buffer.isBuffer(raw) || raw instanceof Uint8Array) {
+    return Buffer.from(raw).toString('base64');
+  }
+  if (typeof raw === 'string') {
+    const cleaned = raw.replace(/^data:[^;]+;base64,/i, '').trim();
+    return cleaned || null;
+  }
+  return null;
+}
+
+async function persistImage(userId, image) {
+  if (!image) return { sqliteImageId: null, remoteImageId: null };
+  if (hasSupabaseAuth()) {
+    const base64 = toBase64Data(image);
+    if (!base64) return { sqliteImageId: null, remoteImageId: null };
+    const id = `${userId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await sbRequest('images', {
+        method: 'POST',
+        body: {
+          id,
+          user_id: userId,
+          mime: image.mime || 'image/jpeg',
+          data: base64,
+          created_at: Date.now()
+        },
+        prefer: 'return=minimal'
+      });
+      // Không gắn id Supabase vào cột FK images(id) của SQLite để tránh FOREIGN KEY constraint failed
+      return { sqliteImageId: null, remoteImageId: id };
+    } catch (err) {
+      console.error('[persistImage]', err);
+      return { sqliteImageId: null, remoteImageId: null };
+    }
+  }
+  try {
+    const sqliteImageId = saveImage(userId, image);
+    return { sqliteImageId, remoteImageId: null };
+  } catch (err) {
+    console.error('[saveImage fallback]', err);
+    return { sqliteImageId: null, remoteImageId: null };
+  }
+}
 
 /** Chạy một yêu cầu AI trả về theo luồng SSE. */
 async function streamed(res, release, work) {
@@ -66,15 +114,27 @@ route('POST', '/api/solve', { auth: true, bodyLimit: BIG }, async ({ res, user, 
       id: null, title: makeTitle(question, out.text), subject, level, question, answer: out.text, source,
       model: out.model, durationMs: out.durationMs, createdAt: now, updatedAt: now, imageUrl: null
     };
+    let saved = false;
     if (settings.saveHistory) {
-      const imageId = image ? saveImage(user.id, image) : null;
-      const id = Number(run(
-        `INSERT INTO solutions(user_id,title,subject,level,question,answer,source,image_id,model,duration_ms,created_at,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-        user.id, solution.title, subject, level, question, out.text, source, imageId, out.model, out.durationMs, now, now).lastInsertRowid);
-      solution = solutionRow(ownSolution(user, id));
+      try {
+        const { sqliteImageId, remoteImageId } = image
+          ? await persistImage(user.id, image)
+          : { sqliteImageId: null, remoteImageId: null };
+        const id = Number(run(
+          `INSERT INTO solutions(user_id,title,subject,level,question,answer,source,image_id,model,duration_ms,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+          user.id, solution.title, subject, level, question, out.text, source, sqliteImageId, out.model, out.durationMs, now, now
+        ).lastInsertRowid);
+        solution = solutionRow(ownSolution(user, id));
+        if (!solution.imageUrl && remoteImageId) {
+          solution.imageUrl = `/api/images/${remoteImageId}`;
+        }
+        saved = true;
+      } catch (err) {
+        console.error('[solve saveHistory]', err);
+      }
     }
-    stream.send('done', { solution, saved: settings.saveHistory });
+    stream.send('done', { solution, saved });
   });
 });
 
@@ -229,23 +289,30 @@ route('POST', '/api/chat', { auth: true, bodyLimit: BIG }, async ({ res, user, b
       ? tutorPrompt({ subject, level, language: settings.language })
       : prompt({ subject, level, language: settings.language, hasImage: Boolean(image) });
 
-    const save = (answer) => {
+    const save = async (answer) => {
       if (!persist) return null;
-      const now = Date.now();
-      let id = conversation?.id;
-      if (!id) {
-        const title = solution?.title || makeTitle(text, answer);
-        id = Number(run('INSERT INTO conversations(user_id,kind,title,subject,solution_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
-          user.id, kind, title, subject, solution?.id ?? null, now, now).lastInsertRowid);
-        for (const m of seed) {
-          run('INSERT INTO messages(conversation_id,role,content,image_id,created_at) VALUES(?,?,?,?,?)', id, m.role, m.text, m.imageId ?? null, now);
-        }
-      } else if (!get('SELECT 1 FROM conversations WHERE id=?', id)) return null; // đã bị xóa trong lúc chờ
-      const imageId = image ? saveImage(user.id, image) : null;
-      run('INSERT INTO messages(conversation_id,role,content,image_id,created_at) VALUES(?,?,?,?,?)', id, 'user', text, imageId, now);
-      run('INSERT INTO messages(conversation_id,role,content,image_id,created_at) VALUES(?,?,?,?,?)', id, 'assistant', answer, null, now);
-      run('UPDATE conversations SET updated_at=?, subject=? WHERE id=?', now, subject, id);
-      return id;
+      try {
+        const now = Date.now();
+        let id = conversation?.id;
+        if (!id) {
+          const title = solution?.title || makeTitle(text, answer);
+          id = Number(run('INSERT INTO conversations(user_id,kind,title,subject,solution_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+            user.id, kind, title, subject, solution?.id ?? null, now, now).lastInsertRowid);
+          for (const m of seed) {
+            run('INSERT INTO messages(conversation_id,role,content,image_id,created_at) VALUES(?,?,?,?,?)', id, m.role, m.text, m.imageId ?? null, now);
+          }
+        } else if (!get('SELECT 1 FROM conversations WHERE id=?', id)) return null;
+        const { sqliteImageId } = image
+          ? await persistImage(user.id, image)
+          : { sqliteImageId: null };
+        run('INSERT INTO messages(conversation_id,role,content,image_id,created_at) VALUES(?,?,?,?,?)', id, 'user', text, sqliteImageId, now);
+        run('INSERT INTO messages(conversation_id,role,content,image_id,created_at) VALUES(?,?,?,?,?)', id, 'assistant', answer, null, now);
+        run('UPDATE conversations SET updated_at=?, subject=? WHERE id=?', now, subject, id);
+        return id;
+      } catch (err) {
+        console.error('[chat save]', err);
+        return null;
+      }
     };
 
     try {
@@ -253,9 +320,9 @@ route('POST', '/api/chat', { auth: true, bodyLimit: BIG }, async ({ res, user, b
         userId: user.id, kind, system, messages, signal: stream.signal,
         onDelta: (delta) => stream.send('delta', { text: delta })
       });
-      stream.send('done', { conversationId: save(out.text), text: out.text });
+      stream.send('done', { conversationId: await save(out.text), text: out.text });
     } catch (err) {
-      if (err.partial) save(err.partial); // người dùng bấm "Dừng": giữ phần đã trả lời
+      if (err.partial) await save(err.partial);
       throw err;
     }
   });
