@@ -37,7 +37,6 @@ async function persistImage(userId, image) {
         },
         prefer: 'return=minimal'
       });
-      // Không gắn id Supabase vào cột FK images(id) của SQLite để tránh FOREIGN KEY constraint failed
       return { sqliteImageId: null, remoteImageId: id };
     } catch (err) {
       console.error('[persistImage]', err);
@@ -51,6 +50,28 @@ async function persistImage(userId, image) {
     console.error('[saveImage fallback]', err);
     return { sqliteImageId: null, remoteImageId: null };
   }
+}
+
+async function saveRemoteSolution(record) {
+  const rows = await sbRequest('solutions', {
+    method: 'POST',
+    body: record,
+    prefer: 'return=representation'
+  });
+  return Array.isArray(rows) ? rows[0] : rows;
+}
+
+async function listRemoteSolutions(userId, subject) {
+  const params = new URLSearchParams({
+    user_id: `eq.${userId}`,
+    order: 'updated_at.desc',
+    limit: '200'
+  });
+  if (subject && pickSubject(subject) === subject) {
+    params.set('subject', `eq.${subject}`);
+  }
+  const rows = await sbRequest(`solutions?${params.toString()}`, { method: 'GET' });
+  return Array.isArray(rows) ? rows : [];
 }
 
 /** Chạy một yêu cầu AI trả về theo luồng SSE. */
@@ -120,16 +141,47 @@ route('POST', '/api/solve', { auth: true, bodyLimit: BIG }, async ({ res, user, 
         const { sqliteImageId, remoteImageId } = image
           ? await persistImage(user.id, image)
           : { sqliteImageId: null, remoteImageId: null };
-        const id = Number(run(
-          `INSERT INTO solutions(user_id,title,subject,level,question,answer,source,image_id,model,duration_ms,created_at,updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-          user.id, solution.title, subject, level, question, out.text, source, sqliteImageId, out.model, out.durationMs, now, now
-        ).lastInsertRowid);
-        solution = solutionRow(ownSolution(user, id));
-        if (!solution.imageUrl && remoteImageId) {
-          solution.imageUrl = `/api/images/${remoteImageId}`;
+
+        if (hasSupabaseAuth()) {
+          const remoteRow = await saveRemoteSolution({
+            user_id: user.id,
+            title: solution.title,
+            subject,
+            level,
+            question,
+            answer: out.text,
+            source,
+            image_id: remoteImageId,
+            model: out.model,
+            duration_ms: out.durationMs,
+            created_at: now,
+            updated_at: now
+          });
+          solution = solutionRow({
+            ...(remoteRow || {}),
+            id: remoteRow?.id ?? null,
+            title: solution.title,
+            subject,
+            level,
+            question,
+            answer: out.text,
+            source,
+            image_id: remoteImageId,
+            model: out.model,
+            duration_ms: out.durationMs,
+            created_at: now,
+            updated_at: now
+          });
+          saved = true;
+        } else {
+          const id = Number(run(
+            `INSERT INTO solutions(user_id,title,subject,level,question,answer,source,image_id,model,duration_ms,created_at,updated_at)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+            user.id, solution.title, subject, level, question, out.text, source, sqliteImageId, out.model, out.durationMs, now, now
+          ).lastInsertRowid);
+          solution = solutionRow(ownSolution(user, id));
+          saved = true;
         }
-        saved = true;
       } catch (err) {
         console.error('[solve saveHistory]', err);
       }
@@ -169,15 +221,24 @@ route('POST', '/api/ocr', { auth: true, bodyLimit: BIG }, async ({ user, body })
   } finally { release(); }
 });
 
-route('GET', '/api/history', { auth: true }, ({ user, query }) => {
+route('GET', '/api/history', { auth: true }, async ({ user, query }) => {
   const q = String(query.get('q') || '').trim().slice(0, 100);
   const subject = query.get('subject');
-  const where = ['user_id=?'];
-  const args = [user.id];
-  if (subject && pickSubject(subject) === subject) { where.push('subject=?'); args.push(subject); }
-  let rows = all(`SELECT id,title,subject,source,created_at,updated_at,question,answer FROM solutions WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`, ...args);
+  let rows = [];
+  if (hasSupabaseAuth()) {
+    try {
+      rows = await listRemoteSolutions(user.id, subject);
+    } catch (err) {
+      console.error('[history remote]', err);
+    }
+  }
+  if (!rows.length) {
+    const where = ['user_id=?'];
+    const args = [user.id];
+    if (subject && pickSubject(subject) === subject) { where.push('subject=?'); args.push(subject); }
+    rows = all(`SELECT id,title,subject,source,created_at,updated_at,question,answer FROM solutions WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`, ...args);
+  }
   if (q) {
-    // Tìm không phân biệt hoa thường và dấu tiếng Việt.
     const norm = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();
     const needle = norm(q);
     rows = rows.filter((r) => norm(`${r.title} ${r.question} ${r.answer}`).includes(needle));
@@ -191,7 +252,17 @@ route('GET', '/api/history', { auth: true }, ({ user, query }) => {
   };
 });
 
-route('GET', '/api/history/:id', { auth: true }, ({ user, params }) => ({ solution: solutionRow(ownSolution(user, params.id)) }));
+route('GET', '/api/history/:id', { auth: true }, async ({ user, params }) => {
+  if (hasSupabaseAuth()) {
+    try {
+      const rows = await sbRequest(`solutions?id=eq.${encodeURIComponent(params.id)}&user_id=eq.${encodeURIComponent(user.id)}&limit=1`, { method: 'GET' });
+      if (Array.isArray(rows) && rows[0]) return { solution: solutionRow(rows[0]) };
+    } catch (err) {
+      console.error('[history detail remote]', err);
+    }
+  }
+  return { solution: solutionRow(ownSolution(user, params.id)) };
+});
 
 route('DELETE', '/api/history/:id', { auth: true }, ({ user, params }) => {
   ownSolution(user, params.id);
@@ -253,7 +324,6 @@ route('POST', '/api/chat', { auth: true, bodyLimit: BIG }, async ({ res, user, b
   const solution = !conversation && body.solutionId ? ownSolution(user, Number(body.solutionId)) : null;
   const subject = pickSubject(body.subject || conversation?.subject || solution?.subject);
 
-  // Ngữ cảnh trước đó
   let history = [];
   let seed = [];
   if (conversation) {
@@ -266,7 +336,6 @@ route('POST', '/api/chat', { auth: true, bodyLimit: BIG }, async ({ res, user, b
     ];
     history = seed;
   }
-  // Tắt lưu lịch sử: trình duyệt gửi kèm các lượt trước (nối sau bài giải gốc nếu có).
   if (!persist && Array.isArray(body.history)) {
     history = [...seed, ...body.history.slice(-12)
       .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
@@ -274,7 +343,6 @@ route('POST', '/api/chat', { auth: true, bodyLimit: BIG }, async ({ res, user, b
   }
   while (history.length && history[0].role !== 'user') history.shift();
 
-  // Chỉ gửi kèm lại ảnh gần nhất để tiết kiệm.
   const lastImage = image ? -1 : history.findLastIndex((m) => m.imageId);
   const messages = history.map((m, i) => ({
     role: m.role, text: m.text, image: i === lastImage ? loadImage(user.id, m.imageId) : null
