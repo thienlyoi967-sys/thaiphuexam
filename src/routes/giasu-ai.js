@@ -3,8 +3,7 @@
 //
 // Cloudflare: gói Workers Free có 10.000 neuron/ngày, hết thì báo lỗi chứ không tính tiền
 // (đừng nâng lên Workers Paid nếu không muốn bị tính phí). Mọi tài khoản đã đăng nhập dùng được.
-// NVIDIA NIM: gói miễn phí là gói DÙNG THỬ (NVIDIA API Trial Terms): chỉ để thử nghiệm, đánh giá,
-// không dùng cho người dùng thật, không gửi thông tin cá nhân. Vì vậy chỉ tài khoản quản trị dùng được.
+// NVIDIA NIM: dùng NVIDIA_API_KEY trên Render; mở cho mọi tài khoản đã đăng nhập khi đã cấu hình key.
 import { route, HttpError, rateLimit } from '../http.js';
 
 const env = (k, d = '') => (process.env[k] || '').trim() || d;
@@ -48,7 +47,7 @@ const PROVIDERS = {
   nvidia: {
     name: 'NVIDIA NIM',
     keyName: 'NVIDIA_API_KEY',
-    allowed: (user) => user.role === 'admin',
+    allowed: (user) => user.role === 'admin' || configured(PROVIDERS.nvidia),
     model: () => env('NVIDIA_MODEL', 'z-ai/glm-5.3-flash'),
     base: () => env('NVIDIA_BASE_URL', 'https://integrate.api.nvidia.com/v1'),
     body: () => ({ max_tokens: 4096 }),
