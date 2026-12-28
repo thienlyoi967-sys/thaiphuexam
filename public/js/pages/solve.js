@@ -5,6 +5,7 @@ import { liveRenderer } from '../markdown.js';
 import { pickFile, fileToCanvas, toDataUrl, openCamera, cropDialog, ocrLocal } from '../media.js';
 import { createChat } from '../chat.js';
 import { reportAnswer } from '../report.js';
+import { openPractice } from './practice.js';
 
 const TABS = [['camera', 'Chụp ảnh', 'camera'], ['scan', 'Quét đề', 'scan'], ['text', 'Nhập đề', 'keyboard'], ['chat', 'Chat với AI', 'chat']];
 const SYMBOLS = ['²', '³', '√', 'π', '≤', '≥', '≠', '×', '÷', '°', '∠', '∆', '→', '∈', '∞', '½'];
@@ -74,6 +75,7 @@ export function render(view, params) {
         <textarea data-text rows="8" maxlength="12000" placeholder="${t('Nhập hoặc dán đề bài vào đây…')}"></textarea>
         <div class="symbols">${SYMBOLS.map((s) => `<button type="button" class="chip">${s}</button>`).join('')}</div>
         <button type="button" class="btn block" data-solve-text>${icon('bolt')} ${t('Giải bài')}</button>
+        <button type="button" class="btn ghost block" data-hint>${icon('help')} ${t('Chỉ gợi ý để mình tự giải')}</button>
       </div>
 
       <div data-pane="chat" class="chat embedded"></div>
@@ -195,9 +197,11 @@ export function render(view, params) {
       ${pdf ? `<button type="button" class="btn ghost small" data-pdf>${icon('download')} ${t('Tải PDF')}</button>` : ''}
       <button type="button" class="btn ghost small" data-again>${icon('refresh')} ${t('Giải lại')}</button>
       <button type="button" class="btn ghost small" data-report>${icon('flag')} ${t('Báo cáo')}</button>
+      <button type="button" class="btn ghost small" data-similar>${icon('plus')} ${t('3 bài tương tự')}</button>
       <button type="button" class="btn small" data-follow>${icon('chat')} ${t('Hỏi thêm')}</button>`;
     if (!current) return;
     $('[data-copy]', box).onclick = () => copyText(current.answer);
+    $('[data-similar]', box).onclick = () => openPractice('tuongtu', current.question || current.answer);
     $('[data-report]', box).onclick = () => reportAnswer(current.answer);
     if (pdf) $('[data-pdf]', box).onclick = () => printDocument(current.title, `${current.question ? `<p><b>${t('Đề bài')}:</b> ${esc(current.question)}</p>` : ''}${answer.innerHTML}`);
     $('[data-again]', box).onclick = () => run(current.id ? { url: `/api/history/${current.id}/resolve` } : lastRequest);
@@ -254,6 +258,11 @@ export function render(view, params) {
     solve(ocrText.value, Boolean(canvas), 'scan');
   };
   $('[data-solve-text]', view).onclick = () => solve(textArea.value, false, 'text');
+  $('[data-hint]', view).onclick = () => {
+    if (!requireLogin()) return;
+    if (!textArea.value.trim()) return toast(t('Hãy nhập đề bài.'), 'error');
+    openPractice('goiy', textArea.value.trim());
+  };
 
   $$('.symbols .chip', view).forEach((chip) => {
     chip.onclick = () => {

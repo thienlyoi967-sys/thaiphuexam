@@ -10,11 +10,13 @@ import * as settings from './pages/settings.js';
 import * as auth from './pages/auth.js';
 import * as about from './pages/about.js';
 import * as admin from './pages/admin.js';
+import * as practice from './pages/practice.js';
 
 const ROUTES = {
   '': { page: home, title: 'Trang chủ' },
   'giai-bai-tap': { page: solve, title: 'Giải bài tập' },
   'gia-su': { page: tutor, title: 'Gia sư' },
+  'luyen-tap': { page: practice, title: 'Luyện tập', login: true },
   'lich-su': { page: history, title: 'Lịch sử', login: true },
   'cai-dat': { page: settings, title: 'Cài đặt' },
   'gioi-thieu': { page: about, title: 'Giới thiệu' },
@@ -34,7 +36,7 @@ function shell() {
   $('#app').innerHTML = `
   <aside class="sidebar">
     ${brand}
-    <nav>${nav('', 'home', 'Trang chủ')}${nav('giai-bai-tap', 'calc', 'Giải bài tập')}${nav('gia-su', 'users', 'Gia sư')}</nav>
+    <nav>${nav('', 'home', 'Trang chủ')}${nav('giai-bai-tap', 'calc', 'Giải bài tập')}${nav('gia-su', 'users', 'Gia sư')}${nav('luyen-tap', 'target', 'Luyện tập')}</nav>
     <hr>
     <nav>${nav('lich-su', 'history', 'Lịch sử')}${nav('cai-dat', 'gear', 'Cài đặt')}${nav('gioi-thieu', 'info', 'Giới thiệu')}${u?.role === 'admin' ? nav('quan-tri', 'shield', 'Quản trị') : ''}</nav>
     <div class="promo">${icon('trophy')}<p>${t('Học tốt hơn')}<br>${t('cùng Thaiphu Exam!')}</p>${icon('chart')}</div>
@@ -43,7 +45,7 @@ function shell() {
     <header class="topbar">
       ${brand}
       <form class="search" role="search">${icon('search')}<input type="search" maxlength="100" placeholder="${t('Tìm kiếm bài tập, môn học…')}" aria-label="${t('Tìm kiếm bài tập, môn học…')}"></form>
-      <nav class="topnav">${nav('', 'home', 'Trang chủ')}${nav('giai-bai-tap', 'calc', 'Giải bài tập')}${nav('gia-su', 'users', 'Gia sư')}${nav('lich-su', 'history', 'Lịch sử')}</nav>
+      <nav class="topnav">${nav('', 'home', 'Trang chủ')}${nav('giai-bai-tap', 'calc', 'Giải bài tập')}${nav('gia-su', 'users', 'Gia sư')}${nav('luyen-tap', 'target', 'Luyện tập')}${nav('lich-su', 'history', 'Lịch sử')}</nav>
       <div class="actions">
         <button type="button" class="icon-btn" data-theme-toggle aria-label="${t('Đổi giao diện')}" title="${t('Đổi giao diện')}"></button>
         ${u ? `<button type="button" class="icon-btn bell" data-bell aria-label="${t('Thông báo')}">${icon('bell')}<i hidden></i></button>` : ''}
@@ -61,7 +63,7 @@ function shell() {
     <main id="view" tabindex="-1"></main>
     <footer>Thaiphu Exam • ${t('Học tập không giới hạn')} • ${t('Vươn tới tương lai')}</footer>
   </div>
-  <nav class="tabbar">${nav('', 'home', 'Trang chủ')}${nav('giai-bai-tap', 'calc', 'Giải bài')}${nav('gia-su', 'users', 'Gia sư')}${nav('lich-su', 'history', 'Lịch sử')}${nav('cai-dat', 'gear', 'Cài đặt')}</nav>`;
+  <nav class="tabbar">${nav('', 'home', 'Trang chủ')}${nav('giai-bai-tap', 'calc', 'Giải bài')}${nav('gia-su', 'users', 'Gia sư')}${nav('luyen-tap', 'target', 'Luyện tập')}${nav('lich-su', 'history', 'Lịch sử')}${nav('cai-dat', 'gear', 'Cài đặt')}</nav>`;
 
   $('.search').onsubmit = (e) => {
     e.preventDefault();

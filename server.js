@@ -8,6 +8,7 @@ import './src/routes/study.js';
 import './src/routes/admin.js';
 import './src/routes/groq.js';
 import './src/routes/giasu-ai.js';
+import './src/routes/luyen-tap.js';
 
 /** Chống CSRF: yêu cầu thay đổi dữ liệu phải đến từ chính trang web này. */
 function checkOrigin(req) {
