@@ -1,4 +1,5 @@
-// Luyện tập: thi trắc nghiệm (câu ngẫu nhiên, tính giờ, tự chấm), sổ lỗi sai, gợi ý từng bước, bài tương tự.
+// Luyện tập: thi trắc nghiệm (câu ngẫu nhiên, tính giờ, tự chấm), sổ lỗi sai, gợi ý từng bước, bài tương tự,
+// bảng tiến bộ, chuỗi ngày học, đề theo chủ đề, đề để in, bắt lỗi AI, dạy lại cho AI, soát bài của mình.
 // Tệp độc lập. Chỉ dùng 3 bảng mới (quiz_questions, quiz_attempts, quiz_mistakes), không đổi bảng cũ.
 // AI: Cloudflare Workers AI (biến CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN). Chấm điểm bằng code.
 import crypto from 'node:crypto';
@@ -40,8 +41,8 @@ const asAttempt = (r) => r && {
 };
 
 const remoteStore = {
-  async candidates(subject, grade) {
-    const rows = await sbRequest('quiz_questions', { query: qs({ subject: `eq.${subject}`, grade: `eq.${grade}`, hidden: 'eq.false', select: 'id', order: 'id.desc', limit: '1000' }) });
+  async candidates(subject, grade, topic = '') {
+    const rows = await sbRequest('quiz_questions', { query: qs({ subject: `eq.${subject}`, grade: `eq.${grade}`, hidden: 'eq.false', hash: topic ? `like.t-${topic}-*` : 'not.like.t-*', select: 'id', order: 'id.desc', limit: '1000' }) });
     return (rows || []).map((r) => Number(r.id));
   },
   async insertQuestions(list) {
@@ -69,6 +70,10 @@ const remoteStore = {
     const rows = await sbRequest('quiz_attempts', { method: 'PATCH', query: qs({ id: `eq.${id}`, submitted_at: 'is.null' }), body: patch, prefer: 'return=representation' });
     return Boolean(rows?.length);
   },
+  async history(userId) {
+    const rows = await sbRequest('quiz_attempts', { query: qs({ user_id: `eq.${userId}`, submitted_at: 'not.is.null', select: 'subject,grade,score,items,answers,submitted_at', order: 'submitted_at.desc', limit: '500' }) });
+    return (rows || []).map(asAttempt);
+  },
   async addMistake(m) {
     await sbRequest('quiz_mistakes', { method: 'POST', query: 'on_conflict=user_id,question_id', body: m, prefer: 'resolution=merge-duplicates,return=minimal' });
   },
@@ -82,8 +87,9 @@ const remoteStore = {
 };
 
 const localStore = {
-  async candidates(subject, grade) {
-    return all('SELECT id FROM quiz_questions WHERE subject=? AND grade=? AND hidden=0', subject, grade).map((r) => Number(r.id));
+  async candidates(subject, grade, topic = '') {
+    return all(`SELECT id FROM quiz_questions WHERE subject=? AND grade=? AND hidden=0 AND hash ${topic ? '' : 'NOT '}LIKE ?`,
+      subject, grade, topic ? `t-${topic}-%` : 't-%').map((r) => Number(r.id));
   },
   async insertQuestions(list) {
     const ids = [];
@@ -111,6 +117,9 @@ const localStore = {
   async finishAttempt(id, p) {
     return Boolean(run('UPDATE quiz_attempts SET submitted_at=?, score=?, answers=? WHERE id=? AND submitted_at IS NULL',
       p.submitted_at, p.score, JSON.stringify(p.answers), id).changes);
+  },
+  async history(userId) {
+    return all('SELECT subject, grade, score, items, answers, submitted_at, 0 AS deadline, 0 AS id FROM quiz_attempts WHERE user_id=? AND submitted_at IS NOT NULL ORDER BY submitted_at DESC LIMIT 500', userId).map(asAttempt);
   },
   async addMistake(m) {
     run(`INSERT INTO quiz_mistakes(user_id,question_id,chosen,created_at) VALUES(?,?,?,?)
@@ -149,7 +158,7 @@ function api(method, path, handler, options = {}) {
 /* ---------- AI ---------- */
 const aiReady = () => Boolean(env('CLOUDFLARE_ACCOUNT_ID') && env('CLOUDFLARE_API_TOKEN'));
 
-async function askCloudflare(system, user, maxTokens) {
+async function askCloudflare(system, user, maxTokens, history = []) {
   if (!aiReady()) throw new HttpError(503, 'Chưa cấu hình AI cho phần luyện tập (CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN).');
   const model = env('CLOUDFLARE_MODEL', '@cf/zai-org/glm-4.7-flash');
   const base = env('CLOUDFLARE_BASE_URL', `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env('CLOUDFLARE_ACCOUNT_ID'))}/ai/v1`);
@@ -162,7 +171,7 @@ async function askCloudflare(system, user, maxTokens) {
       body: JSON.stringify({
         model, stream: false, max_completion_tokens: maxTokens,
         ...(model.startsWith('@cf/zai-org/') ? { chat_template_kwargs: { enable_thinking: false } } : {}),
-        messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
+        messages: [{ role: 'system', content: system }, ...history, { role: 'user', content: user }]
       }),
       signal: AbortSignal.timeout(75_000)
     });
@@ -191,7 +200,7 @@ const used = new Map();
 const running = new Set();
 function takeTurn(user) {
   const key = `${dayStart()}:${user.id}`;
-  const limit = Number(env('LUYEN_TAP_LUOT_NGAY', '20')) || 20;
+  const limit = Number(env('LUYEN_TAP_LUOT_NGAY', '30')) || 30;
   if (running.has(user.id)) throw new HttpError(429, 'Đợi yêu cầu trước xong đã nhé.');
   if (user.role !== 'admin' && (used.get(key) || 0) >= limit) throw new HttpError(429, 'Bạn đã dùng hết lượt AI luyện tập hôm nay.');
   rateLimit(`luyen-tap:${user.id}`, 6, 60_000);
@@ -238,8 +247,9 @@ export function parseChecks(text) {
 const ANGLES = ['Mức nhận biết và thông hiểu.', 'Mức vận dụng.', 'Chọn kiến thức học kỳ 1.', 'Chọn kiến thức học kỳ 2.', 'Chọn các dạng bài hay gặp trong đề kiểm tra.'];
 
 /** Tạo một đợt câu hỏi, rồi cho AI giải lại mà không xem đáp án; câu nào lệch thì bỏ. */
-async function makeBatch(subject, grade, angle) {
-  const text = await askCloudflare(SYSTEM, `Soạn ${BATCH} câu trắc nghiệm môn ${SUBJECTS[subject]} lớp ${grade}. ${angle}
+async function makeBatch(subject, grade, angle, topic = '') {
+  const only = topic ? `\nChỉ hỏi đúng chủ đề «${topic}». Nếu đây không phải nội dung học của môn ${SUBJECTS[subject]} hoặc không phù hợp lứa tuổi thì không soạn câu nào, chỉ trả lời: KHÔNG PHÙ HỢP.` : '';
+  const text = await askCloudflare(SYSTEM, `Soạn ${BATCH} câu trắc nghiệm môn ${SUBJECTS[subject]} lớp ${grade}. ${angle}${only}
 Mỗi câu viết đúng theo mẫu, không thêm lời dẫn:
 ### CÂU
 <nội dung câu hỏi>
@@ -274,9 +284,24 @@ const shuffle = (list) => {
 const fixedOrder = (q) => /(đáp án|phương án|câu|cả)\s+[ABCD](?![\p{L}])|[ABCD]\s+và\s+[ABCD](?![\p{L}])|tất cả (đều|các)|đáp án trên/u.test(`${q.options.join(' | ')} | ${q.explanation}`);
 
 /* ---------- Đề thi ---------- */
-async function startAttempt(user, subject, grade, ids) {
+const orderFor = (q) => (fixedOrder(q) ? [0, 1, 2, 3] : shuffle([0, 1, 2, 3]));
+
+/** Đề để in: có luôn đáp án, không tính giờ, không chấm, không ghi vào tiến bộ. */
+async function printable(subject, grade, topic, ids) {
   const found = new Map((await store.questions(ids)).map((q) => [q.id, q]));
-  const items = ids.filter((id) => found.has(id)).map((id) => ({ id, order: fixedOrder(found.get(id)) ? [0, 1, 2, 3] : shuffle([0, 1, 2, 3]) }));
+  const questions = ids.filter((id) => found.has(id)).map((id) => {
+    const q = found.get(id);
+    const order = orderFor(q);
+    return { id, question: q.question, options: order.map((i) => q.options[i]), correct: order.indexOf(q.answer), explanation: q.explanation };
+  });
+  if (!questions.length) throw new HttpError(503, 'Chưa đủ câu hỏi để tạo đề. Hãy thử lại.');
+  return { print: true, subject, grade, topic, total: questions.length, questions };
+}
+
+async function startAttempt(user, subject, grade, ids, topic = '') {
+  const found = new Map((await store.questions(ids)).map((q) => [q.id, q]));
+  const items = ids.filter((id) => found.has(id)).map((id) => ({ id, order: orderFor(found.get(id)) }));
+  if (topic && items.length) items[0].t = topic; // tên chủ đề đi kèm đề, không cần thêm cột
   if (!items.length) throw new HttpError(503, 'Chưa đủ câu hỏi để tạo đề. Hãy thử lại.');
   const now = Date.now();
   const attempt = await store.createAttempt({
@@ -298,7 +323,7 @@ async function view(attempt) {
     };
   });
   return {
-    id: attempt.id, subject: attempt.subject, grade: attempt.grade, total: attempt.items.length, submitted: done,
+    id: attempt.id, subject: attempt.subject, grade: attempt.grade, topic: attempt.items[0]?.t || '', total: attempt.items.length, submitted: done,
     remainingMs: done ? 0 : Math.max(0, attempt.deadline - Date.now()),
     ...(done ? { score: Number(attempt.score), overtime: attempt.submitted_at > attempt.deadline + 30_000 } : {}),
     questions
@@ -320,9 +345,13 @@ api('POST', '/api/luyen-tap/de', async ({ user, body }) => {
   const subject = Object.hasOwn(SUBJECTS, body.subject) && body.subject !== 'auto' ? body.subject : 'math';
   const grade = Math.min(12, Math.max(1, Math.round(Number(body.grade)) || 9));
   const count = [5, 10, 15, 20].includes(Number(body.count)) ? Number(body.count) : 10;
+  const topic = String(body.topic || '').normalize('NFC').replace(/[«»\s]+/g, ' ').trim().slice(0, 100);
+  const simple = topic.toLowerCase().replace(/[\s.,;:!?"'“”()–-]+/g, ' ').trim();
+  const topicKey = simple ? crypto.createHash('sha256').update(simple).digest('hex').slice(0, 16) : '';
+  const name = topicKey ? topic : '';
   rateLimit(`luyen-tap-de:${user.id}`, 10, 60_000);
 
-  let pool = await store.candidates(subject, grade);
+  let pool = await store.candidates(subject, grade, topicKey);
   let fresh = [];
   const short = count - pool.length;
   const batches = short > 0 ? Math.min(MAX_BATCHES, Math.ceil((short + 2) / BATCH)) : (body.fresh || pool.length < count * 2) ? 1 : 0;
@@ -332,7 +361,9 @@ api('POST', '/api/luyen-tap/de', async ({ user, body }) => {
     try {
       release = takeTurn(user);
       const start = crypto.randomInt(ANGLES.length);
-      const results = await Promise.allSettled(Array.from({ length: batches }, (_, i) => makeBatch(subject, grade, ANGLES[(start + i) % ANGLES.length])));
+      // Đề theo chủ đề không chia theo học kỳ.
+      const angles = name ? [ANGLES[0], ANGLES[1], ANGLES[4]] : ANGLES;
+      const results = await Promise.allSettled(Array.from({ length: batches }, (_, i) => makeBatch(subject, grade, angles[(start + i) % angles.length], name)));
       const made = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
       const failure = results.find((r) => r.status === 'rejected')?.reason;
       if (!made.length && failure) throw failure;
@@ -341,10 +372,11 @@ api('POST', '/api/luyen-tap/de', async ({ user, body }) => {
         const now = Date.now();
         const rows = new Map(made.map((q) => {
           const hash = crypto.createHash('sha256').update(`${subject}|${grade}|${norm(q.question)}|${q.options.map(norm).sort().join('|')}`).digest('hex');
-          return [hash, { ...q, subject, grade, hash, created_at: now }];
+          const key = topicKey ? `t-${topicKey}-${hash}` : hash;
+          return [key, { ...q, subject, grade, hash: key, created_at: now }];
         }));
         fresh = await store.insertQuestions([...rows.values()]);
-        pool = await store.candidates(subject, grade);
+        pool = await store.candidates(subject, grade, topicKey);
       }
     } catch (err) {
       // Ngân hàng đã có sẵn đủ vài câu thì vẫn cho làm bài, kể cả khi AI đang lỗi hoặc hết lượt.
@@ -355,7 +387,8 @@ api('POST', '/api/luyen-tap/de', async ({ user, body }) => {
   }
   const first = body.fresh ? shuffle(fresh).slice(0, count) : [];
   const ids = shuffle([...first, ...shuffle(pool.filter((id) => !first.includes(id))).slice(0, count - first.length)]);
-  return startAttempt(user, subject, grade, ids);
+  if (name && !ids.length) throw new HttpError(400, 'AI chưa soạn được câu nào cho chủ đề này. Hãy kiểm tra chủ đề có đúng môn và lớp không, rồi thử lại.');
+  return body.print ? printable(subject, grade, name, ids) : startAttempt(user, subject, grade, ids, name);
 });
 
 api('GET', '/api/luyen-tap/de/:id', async ({ user, params }) => view(await ownAttempt(user, params.id)));
@@ -488,3 +521,203 @@ api('POST', '/api/luyen-tap/tuong-tu', ({ user, body }) => helper(user, body,
     const items = parseSimilar(text);
     return items.length ? { items } : null;
   }), { bodyLimit: 64 * 1024 });
+
+/* ---------- Bảng tiến bộ (chỉ tính từ điểm thi đã lưu, không gọi AI) ---------- */
+const DAY = 86_400_000;
+const VN = 7 * 3600_000;
+// Tuần bắt đầu từ thứ Hai, theo giờ Việt Nam (ngày 01/01/1970 là thứ Năm).
+const weekOf = (ms) => Math.floor((Math.floor((ms + VN) / DAY) + 3) / 7);
+
+const dayOf = (ms) => Math.floor((ms + VN) / DAY); // ngày theo giờ Việt Nam
+// Ngày được tính: nộp một đề và trả lời ít nhất một nửa số câu.
+const studied = (r) => {
+  const answered = (r.answers || []).filter((a) => a != null).length;
+  return answered > 0 && answered * 2 >= r.items.length;
+};
+export function streakOf(list, now = Date.now()) {
+  const days = new Set(list.filter(studied).map((r) => dayOf(r.submitted_at)));
+  const today = dayOf(now);
+  let current = 0;
+  // Hôm nay chưa học thì chuỗi tính đến hôm qua vẫn còn.
+  for (let d = days.has(today) ? today : today - 1; days.has(d); d--) current++;
+  let best = 0;
+  let length = 0;
+  let previous = null;
+  for (const d of [...days].sort((a, b) => a - b)) {
+    length = previous === d - 1 ? length + 1 : 1;
+    best = Math.max(best, length);
+    previous = d;
+  }
+  return {
+    current, best, today: days.has(today),
+    last7: Array.from({ length: 7 }, (_, i) => ({ start: (today - 6 + i) * DAY - VN, done: days.has(today - 6 + i) }))
+  };
+}
+
+export function summarize(list, now = Date.now()) {
+  const sum = (rows) => rows.reduce((a, r) => ({ exams: a.exams + 1, score: a.score + Number(r.score || 0), questions: a.questions + r.items.length }), { exams: 0, score: 0, questions: 0 });
+  const percent = (x) => (x.questions ? Math.round((x.score / x.questions) * 100) : null);
+  const pack = (rows) => { const x = sum(rows); return { exams: x.exams, questions: x.questions, percent: percent(x) }; };
+  // Đề ôn lại gộp nhiều môn được lưu với lớp 0.
+  const subjects = [...new Set(list.filter((r) => Number(r.grade) > 0).map((r) => r.subject))];
+  const current = weekOf(now);
+  return {
+    ...pack(list),
+    streak: streakOf(list, now),
+    bySubject: subjects.map((id) => ({ subject: id, ...pack(list.filter((r) => r.subject === id && Number(r.grade) > 0)) })).sort((a, b) => a.percent - b.percent),
+    weeks: Array.from({ length: 6 }, (_, i) => {
+      const week = current - 5 + i;
+      return { start: (week * 7 - 3) * DAY - VN, ...pack(list.filter((r) => weekOf(r.submitted_at) === week)) };
+    }),
+    recent: list.slice(0, 5).map((r) => ({ subject: r.subject, grade: Number(r.grade), topic: r.items[0]?.t || '', score: Number(r.score), total: r.items.length, at: r.submitted_at }))
+  };
+}
+
+api('GET', '/api/luyen-tap/tien-bo', async ({ user }) => summarize(await store.history(String(user.id))));
+
+/* ---------- Bắt lỗi AI ---------- */
+// Đáp án được mã hóa rồi gửi kèm đề, nên không cần bảng mới và người làm không đọc được.
+const secret = crypto.createHash('sha256').update(`bat-loi|${env('CLOUDFLARE_API_TOKEN') || env('SUPABASE_SERVICE_ROLE_KEY') || crypto.randomUUID()}`).digest();
+function seal(data) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', secret, iv);
+  const body = Buffer.concat([cipher.update(JSON.stringify(data), 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64url');
+}
+function unseal(token) {
+  try {
+    const raw = Buffer.from(String(token), 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', secret, raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'));
+  } catch { return null; }
+}
+
+export function parseHunt(text) {
+  const head = /^[ \t]*(?:#{1,6}[ \t]*)?\*{0,2}(ĐỀ(?:[ \t]+BÀI)?|BƯỚC[ \t]*SAI|BƯỚC[ \t]*\d+|VÌ[ \t]*SAO(?:[ \t]*SAI)?|SỬA[ \t]*LẠI)\*{0,2}[ \t]*(?=[:.\-*]|$)[ \t*:.\-]*/imu;
+  const parts = String(text).normalize('NFC').replace(/\r/g, '').split(new RegExp(head.source, 'imu'));
+  const out = { problem: '', steps: [], wrong: 0, why: '', fix: '' };
+  for (let i = 1; i < parts.length; i += 2) {
+    const name = parts[i].toUpperCase().replace(/\s+/g, ' ');
+    const body = clean(parts[i + 1]);
+    if (name.startsWith('ĐỀ')) out.problem = body;
+    else if (/BƯỚC ?SAI/.test(name)) out.wrong = Number(/\d+/.exec(body)?.[0] || 0);
+    else if (name.startsWith('BƯỚC')) { if (Number(/\d+/.exec(name)[0]) === out.steps.length + 1) out.steps.push(body); }
+    else if (name.startsWith('VÌ')) out.why = body;
+    else out.fix = body;
+  }
+  const ok = out.problem.length >= 5 && out.steps.length >= 3 && out.steps.length <= 7 && out.steps.every(Boolean)
+    && out.wrong >= 1 && out.wrong <= out.steps.length && out.why && out.fix
+    && !out.steps.some((x) => /cố ý|\(sai\)|bước sai|sai ở đây/iu.test(x));
+  return ok ? out : null;
+}
+
+const HUNT_SUBJECTS = ['math', 'physics', 'chemistry', 'informatics'];
+
+async function makeHunt(subject, grade) {
+  const at = crypto.randomInt(2, 5);
+  const made = parseHunt(await askCloudflare(SYSTEM, `Soạn một bài "bắt lỗi" môn ${SUBJECTS[subject]} lớp ${grade}. ${ANGLES[crypto.randomInt(ANGLES.length)]}
+Viết đề bài và lời giải đúng 4 bước. CỐ Ý làm sai DUY NHẤT ở bước ${at} (sai dấu, sai công thức, tính nhầm hoặc lập luận sai); các bước trước đó đúng hoàn toàn, các bước sau tính tiếp từ kết quả sai. Trong 4 bước không được để lộ là có lỗi.
+Viết đúng mẫu, không thêm lời dẫn:
+### ĐỀ
+...
+### BƯỚC 1
+...
+### BƯỚC 2
+...
+### BƯỚC 3
+...
+### BƯỚC 4
+...
+### BƯỚC SAI: ${at}
+### VÌ SAO SAI
+...
+### SỬA LẠI
+(viết lại cho đúng từ bước sai đến đáp án)`, 2500));
+  if (!made) return null;
+  const paper = `${made.problem}\n\n${made.steps.map((x, i) => `Bước ${i + 1}: ${x}`).join('\n')}`;
+  const checked = parseChecks(await askCloudflare(SYSTEM, `Dưới đây là một đề bài và lời giải theo từng bước, có thể có lỗi. Tự tính lại từng bước rồi tìm bước ĐẦU TIÊN bị sai. Dòng cuối ghi đúng dạng "KQ 1: <chữ cái>", trong đó A = bước 1, B = bước 2, C = bước 3, D = bước 4, còn 0 = không bước nào sai.\n\n${paper}`, 2000));
+  // Người soạn và người soát phải chỉ cùng một bước thì mới dùng.
+  return checked.has(1) && checked.get(1) !== made.wrong - 1 ? null : made;
+}
+
+api('POST', '/api/luyen-tap/bat-loi', async ({ user, body }) => {
+  const subject = HUNT_SUBJECTS.includes(body.subject) ? body.subject : 'math';
+  const grade = Math.min(12, Math.max(1, Math.round(Number(body.grade)) || 9));
+  const release = takeTurn(user);
+  let ok = false;
+  try {
+    const made = (await makeHunt(subject, grade)) || (await makeHunt(subject, grade));
+    if (!made) throw new HttpError(502, 'AI chưa soạn được bài đủ chắc chắn. Hãy bấm tạo lại.');
+    ok = true;
+    const token = seal({ u: String(user.id), w: made.wrong, why: made.why, fix: made.fix, exp: Date.now() + DAY });
+    return { token, problem: made.problem, steps: made.steps };
+  } finally { release(ok); }
+});
+
+api('POST', '/api/luyen-tap/bat-loi/tra-loi', async ({ user, body }) => {
+  const data = unseal(body.token);
+  if (!data || data.u !== String(user.id) || data.exp < Date.now()) throw new HttpError(400, 'Bài này đã hết hạn. Hãy tạo bài khác.');
+  return { correct: Number(body.step) === data.w, wrong: data.w, why: data.why, fix: data.fix };
+});
+
+/* ---------- Dạy lại cho AI ---------- */
+const OPENING = 'Mình sẽ giảng cho bạn chủ đề này. Bạn hỏi đi.';
+
+api('POST', '/api/luyen-tap/day-lai', async ({ user, body }) => {
+  const topic = String(body.topic || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (topic.length < 3) throw new HttpError(400, 'Hãy nhập chủ đề bạn muốn giảng.');
+  const history = (Array.isArray(body.history) ? body.history : []).slice(-12)
+    .map((m) => ({ role: m?.role === 'ai' ? 'assistant' : 'user', content: String(m?.text || '').trim().slice(0, 1500) }))
+    .filter((m) => m.content);
+  const finish = Boolean(body.finish);
+  if (finish && !history.some((m) => m.role === 'user')) throw new HttpError(400, 'Bạn giảng ít nhất một lượt rồi mới nhận xét được.');
+  if (!finish && history.length && history.at(-1).role !== 'user') throw new HttpError(400, 'Hãy viết phần giảng của bạn.');
+  if (history[0]?.role === 'assistant') history.unshift({ role: 'user', content: OPENING });
+
+  const safety = 'Chỉ nói chuyện học. Nếu người học kể chuyện buồn, nguy hiểm hoặc muốn làm hại bản thân, hãy khuyên họ nói ngay với người lớn tin cậy hoặc gọi Tổng đài bảo vệ trẻ em 111.';
+  const system = finish
+    ? `${SYSTEM}\nNgười học vừa giảng lại chủ đề "${topic}". Hãy nhận xét thẳng thắn và tử tế, không khen quá lời. ${safety}`
+    : `Bạn đóng vai Bin, một bạn cùng lớp chưa hiểu chủ đề "${topic}" và đang nghe người học giảng. Xưng "mình", gọi "bạn". Mỗi lượt chỉ viết 1 đến 3 câu ngắn, hỏi đúng MỘT câu: hỏi chỗ chưa rõ, xin ví dụ, hoặc nêu một chỗ hay hiểu nhầm để bạn ấy sửa. Không tự giảng, không đưa đáp án. Viết tiếng Việt, công thức trong $...$, không dùng chữ Trung Quốc. ${safety}`;
+  const last = finish
+    ? 'Thôi đóng vai. Hãy nhận xét phần mình đã giảng theo mẫu:\n### Mức hiểu: (Chưa vững / Khá / Vững)\n### Bạn làm tốt\n### Chỗ sai hoặc còn mơ hồ\n### Nên ôn thêm'
+    : history.length ? history.pop().content : OPENING;
+
+  const release = takeTurn(user);
+  let ok = false;
+  try {
+    const reply = await askCloudflare(system, last, finish ? 2000 : 600, history);
+    ok = true;
+    return { reply };
+  } finally { release(ok); }
+}, { bodyLimit: 128 * 1024 });
+
+/* ---------- Soát bài của mình ---------- */
+export function cutReview(text) {
+  const all = String(text).normalize('NFC');
+  const start = /^[ \t]*(?:#{1,6}[ \t]*)?\*{0,2}KẾT[ \t]*QUẢ/imu.exec(all);
+  return start ? all.slice(start.index).trim() : '';
+}
+
+api('POST', '/api/luyen-tap/soat-bai', async ({ user, body }) => {
+  const work = String(body.solution || '').trim().slice(0, 6000);
+  if (work.length < 3) throw new HttpError(400, 'Hãy nhập bài làm của bạn.');
+  return helper(user, body, `Soát bài làm của học sinh cho đề bài ở cuối. Trước hết tự giải nháp ngắn trong phần NHÁP rồi mới so từng bước. Trong các phần sau phần NHÁP không được giải hộ và không viết đáp án cuối.
+Viết đúng mẫu:
+### NHÁP
+...
+### KẾT QUẢ
+(ghi "Đúng" hoặc "Có lỗi")
+### SAI TỪ BƯỚC
+(trích đúng dòng sai đầu tiên trong bài làm; nếu đúng hết ghi "Không có")
+### VÌ SAO
+...
+### GỢI Ý SỬA
+(gợi ý để tự sửa; nếu đúng hết thì góp ý trình bày)
+
+BÀI LÀM CỦA HỌC SINH:
+${work}`, (text) => {
+    const review = cutReview(text);
+    return review ? { review } : null;
+  });
+}, { bodyLimit: 64 * 1024 });
