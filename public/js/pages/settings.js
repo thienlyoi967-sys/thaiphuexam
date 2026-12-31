@@ -2,6 +2,7 @@ import { $, $$, esc, icon, toast, confirmDialog, formDialog, copyText, options, 
 import { t, lang } from '../i18n.js';
 import { state, api, saveSettings, refreshMe } from '../core.js';
 import { pickFile, fileToCanvas } from '../media.js';
+import { teacherInfo, cachedTeacher, teacherDashboard, teacherRequestCard } from './teacher.js';
 
 const THEMES = [['navy', 'Navy', '(Mặc định)'], ['light', 'Sáng', ''], ['dark', 'Dark Mode', '']];
 const input = (name, label, type = 'text', extra = '') => `<label>${t(label)}<input name="${name}" type="${type}" ${extra} required></label>`;
@@ -10,6 +11,8 @@ const toggle = (key, ic, label, checked) =>
 const linkRow = (action, ic, label) => `<button type="button" class="link-row" data-action="${action}">${icon(ic)}<span>${label}</span>${icon('right')}</button>`;
 
 export function render(view, params, { setTheme, rerender, logout }) {
+  let alive = true;
+  let stopDashboard = null;
   const u = state.user;
   const s = u?.settings;
   const theme = document.documentElement.dataset.theme;
@@ -22,7 +25,7 @@ export function render(view, params, { setTheme, rerender, logout }) {
     <p class="quote">${t('Cùng Thaiphu Exam')}<br>${t('chinh phục tri thức!')}</p>
   </header>
   <div class="cards">
-    <section class="panel">
+    <section class="panel" data-card="account">
       <h3>${icon('user')} ${t('Thông tin tài khoản')}</h3>
       ${u ? `<div class="account">
           <button type="button" class="avatar big" data-action="avatar" aria-label="${t('Đổi ảnh đại diện')}">${u.avatar ? `<img src="${esc(u.avatar)}" alt="">` : icon('user')}<span>${icon('edit')}</span></button>
@@ -32,12 +35,12 @@ export function render(view, params, { setTheme, rerender, logout }) {
     : `<p class="muted">${t('Đăng nhập để lưu lịch sử và đồng bộ trên mọi thiết bị.')}</p><a class="btn" href="#/dang-nhap">${t('Đăng nhập / Đăng ký')}</a>`}
     </section>
 
-    <section class="panel">
+    <section class="panel" data-card="theme">
       <h3>${icon('sun')} ${t('Giao diện')}</h3>
       <div class="themes">${THEMES.map(([id, name, note]) => `<button type="button" data-theme-id="${id}" aria-pressed="${theme === id}"><span class="swatch ${id}">${icon('check')}</span><b>${t(name)}</b><small>${note ? t(note) : '&nbsp;'}</small></button>`).join('')}</div>
     </section>
 
-    ${u ? `<section class="panel">
+    ${u ? `<section class="panel" data-card="notify">
       <h3>${icon('bell')} ${t('Thông báo')}</h3>
       ${toggle('notifyStudy', 'bell', 'Nhận thông báo nhắc nhở học tập', s.notifyStudy)}
       <label class="sub-row">${t('Giờ nhắc học')}<input type="time" data-time value="${esc(s.reminderTime)}"></label>
@@ -46,13 +49,13 @@ export function render(view, params, { setTheme, rerender, logout }) {
       <p class="muted small">${t('Nhắc học hoạt động khi trang web đang mở.')}</p>
     </section>` : ''}
 
-    <section class="panel">
+    <section class="panel" data-card="other">
       <h3>${icon('gear')} ${t('Tùy chọn khác')}</h3>
       <label class="switch-row">${icon('globe')}<span>${t('Ngôn ngữ')}</span><select data-lang><option value="vi"${lang() === 'vi' ? ' selected' : ''}>Tiếng Việt</option><option value="en"${lang() === 'en' ? ' selected' : ''}>English</option></select></label>
       ${u ? toggle('saveHistory', 'history', 'Lưu lịch sử bài giải', s.saveHistory) + toggle('pdfExport', 'download', 'Tải kết quả dưới dạng PDF', s.pdfExport) : ''}
     </section>
 
-    ${u ? `<section class="panel">
+    ${u ? `<section class="panel" data-card="security">
       <h3>${icon('shield')} ${t('Bảo mật')}</h3>
       ${linkRow('password', 'lock', t('Đổi mật khẩu'))}
       ${linkRow('2fa', 'shield', `${t('Xác thực 2 lớp (2FA)')} <em class="tag ${u.totpEnabled ? 'ok' : ''}">${t(u.totpEnabled ? 'Đang bật' : 'Đang tắt')}</em>`)}
@@ -60,13 +63,13 @@ export function render(view, params, { setTheme, rerender, logout }) {
       ${linkRow('delete', 'trash', t('Xóa tài khoản'))}
     </section>` : ''}
 
-    <section class="panel about-card">
+    <section class="panel about-card" data-card="about">
       <h3>${icon('info')} ${t('Giới thiệu')}</h3>
       <a href="#/gioi-thieu" class="about-brand"><img src="/assets/logo-icon.webp" alt=""><span><b>Thaiphu <em>Exam</em></b><small>${t('Học thông minh – Giải bài nhanh – Tiến bộ mỗi ngày!')}</small></span></a>
       <span class="tag">${t('Phiên bản')} v1.0.0</span>
     </section>
   </div>
-  ${u ? `<div class="row center"><button type="button" class="btn ghost" data-action="logout">${icon('logout')} ${t('Đăng xuất')}</button></div>` : ''}`;
+  ${u ? `<div class="row center" data-card="logoutRow"><button type="button" class="btn ghost" data-action="logout">${icon('logout')} ${t('Đăng xuất')}</button></div>` : ''}`;
 
   const save = async (patch) => {
     try { await saveSettings(patch); toast(t('Đã lưu cài đặt.'), 'ok'); } catch (err) { toast(err.message, 'error'); rerender(); }
@@ -202,4 +205,23 @@ export function render(view, params, { setTheme, rerender, logout }) {
     }
   };
   $$('[data-action]', view).forEach((b) => { b.onclick = () => actions[b.dataset.action](); });
+
+  if (!u) return undefined;
+  // Giáo viên đã được duyệt: đổi sang bảng điều khiển. Người khác: thêm khung gửi yêu cầu xác thực.
+  const mount = (info) => {
+    if (info.teacher) {
+      const cards = Object.fromEntries($$('[data-card]', view).map((el) => [el.dataset.card, el]));
+      stopDashboard = teacherDashboard(view, { info, params, cards, actions });
+    } else {
+      $('.cards', view).append(teacherRequestCard(info, rerender));
+    }
+  };
+  const cached = cachedTeacher();
+  if (cached?.teacher) {
+    mount(cached);
+    teacherInfo().catch(() => {});
+  } else {
+    teacherInfo().then((info) => { if (alive) mount(info); }).catch(() => {});
+  }
+  return () => { alive = false; stopDashboard?.(); };
 }

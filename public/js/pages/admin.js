@@ -2,18 +2,18 @@ import { $, $$, esc, icon, toast, confirmDialog, modal, copyText, fmtDate, optio
 import { t } from '../i18n.js';
 import { state, api, refreshMe } from '../core.js';
 
-const TABS = [['stats', 'Tổng quan', 'chart'], ['users', 'Người dùng', 'users'], ['ai', 'Cấu hình AI', 'gear'], ['news', 'Thông báo', 'bell'], ['reports', 'Báo cáo', 'flag'], ['logs', 'Nhật ký', 'list']];
+const TABS = [['stats', 'Tổng quan', 'chart'], ['teachers', 'Giáo viên', 'cap'], ['users', 'Người dùng', 'users'], ['ai', 'Cấu hình AI', 'gear'], ['news', 'Thông báo', 'bell'], ['reports', 'Báo cáo', 'flag'], ['logs', 'Nhật ký', 'list']];
 const KINDS = { solve: 'Giải bài', tutor: 'Gia sư', ocr: 'OCR', test: 'Kiểm tra' };
 const TYPES = [['system', 'Hệ thống'], ['feature', 'Tính năng mới'], ['promo', 'Khuyến mãi']];
 
-export function render(view) {
+export function render(view, params) {
   let alive = true;
   view.innerHTML = `
   <header class="page-head"><span class="head-icon">${icon('shield')}</span><div><h1>${t('Quản trị')}</h1><p>${t('Quản lý người dùng, AI và thông báo')}</p></div></header>
   <div class="tabs">${TABS.map(([id, label, ic]) => `<button type="button" data-tab="${id}">${icon(ic)} ${t(label)}</button>`).join('')}</div>
   <div data-body></div>`;
   const body = $('[data-body]', view);
-  let tab = 'stats';
+  let tab = TABS.some(([id]) => id === params.get('tab')) ? params.get('tab') : 'stats';
 
   const act = async (fn) => {
     try { await fn(); await show(tab); } catch (err) { toast(err.message, 'error'); }
@@ -66,6 +66,32 @@ export function render(view) {
                 const m = modal({ title: t('Mật khẩu tạm thời'), html: `<p class="secret">${esc(password)}</p><p>${t('Gửi cho người dùng và nhắc họ đổi mật khẩu sau khi đăng nhập.')}</p><button type="button" class="btn block">${t('Sao chép')}</button>` });
                 $('.btn', m.el).onclick = () => copyText(password);
               } catch (err) { toast(err.message, 'error'); }
+            };
+          });
+        }
+      };
+    },
+
+    async teachers() {
+      const { requests, teachers } = await api('/api/giao-vien/danh-sach');
+      const who = (x) => `<div class="conv"><b>${esc(x.name)}</b><small>${esc(x.email)}</small>${x.school || x.subject ? `<small>${esc(x.school)}${x.subject ? ` · ${t('Môn')} ${esc(x.subject)}` : ''}</small>` : ''}</div>`;
+      return {
+        html: `<section class="panel narrow"><h3>${t('Chờ xác thực')} (${requests.length})</h3>
+          <p class="muted small">${t('Chỉ duyệt khi bạn chắc đây là giáo viên (hỏi trực tiếp hoặc liên hệ qua email). Giáo viên tạo được khóa học, giao đề, cấp giấy khen mang tên Thaiphu Exam.')}</p>
+          <ul class="conv-list">${requests.map((x) => `<li data-id="${x.id}" data-name="${esc(x.name)}">${who(x)}<div class="stack"><button type="button" class="btn small" data-do="ok">${icon('check')} ${t('Duyệt')}</button><button type="button" class="btn ghost small" data-do="no">${t('Từ chối')}</button></div></li>`).join('') || `<li class="empty">${t('Không có yêu cầu nào.')}</li>`}</ul></section>
+          <section class="panel narrow"><h3>${t('Giáo viên đã duyệt')} (${teachers.length})</h3>
+          <ul class="conv-list">${teachers.map((x) => `<li data-id="${x.id}" data-name="${esc(x.name)}">${who(x)}<button type="button" class="btn ghost small" data-do="revoke">${t('Gỡ quyền')}</button></li>`).join('') || `<li class="empty">${t('Chưa có giáo viên nào.')}</li>`}</ul></section>`,
+        bind() {
+          $$('[data-do]', body).forEach((b) => {
+            b.onclick = async () => {
+              const { id, name } = b.closest('li').dataset;
+              if (b.dataset.do === 'revoke') {
+                if (!(await confirmDialog(`${t('Gỡ quyền giáo viên và thu hồi mọi giấy khen đã cấp của')} ${name}?`, 'Gỡ quyền'))) return;
+                return act(() => api(`/api/giao-vien/${id}/thu-hoi`, { method: 'POST', body: { certificates: true } }));
+              }
+              const approve = b.dataset.do === 'ok';
+              if (!(await confirmDialog(`${t(approve ? 'Xác nhận đây là giáo viên' : 'Từ chối yêu cầu của')} ${name}?`, approve ? 'Duyệt' : 'Từ chối'))) return;
+              act(() => api(`/api/giao-vien/${id}/duyet`, { method: 'POST', body: { approve } }));
             };
           });
         }

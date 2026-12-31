@@ -11,12 +11,21 @@ import * as auth from './pages/auth.js';
 import * as about from './pages/about.js';
 import * as admin from './pages/admin.js';
 import * as practice from './pages/practice.js';
+import * as exam from './pages/thi-thu.js';
+import * as classroom from './pages/lop-hoc.js';
+import * as courses from './pages/courses.js';
+import * as achievements from './pages/achievements.js';
 
 const ROUTES = {
   '': { page: home, title: 'Trang chủ' },
   'giai-bai-tap': { page: solve, title: 'Giải bài tập' },
   'gia-su': { page: tutor, title: 'Gia sư' },
   'luyen-tap': { page: practice, title: 'Luyện tập', login: true },
+  'thi-thu': { page: exam, title: 'Thi thử', login: true },
+  'lop-hoc': { page: classroom, title: 'Lớp học', login: true },
+  'khoa-hoc': { page: courses, title: 'Khóa học', login: true },
+  'thanh-tich': { page: achievements, title: 'Thành tích', login: true },
+  'chung-nhan': { page: achievements.verify, title: 'Tra cứu giấy khen' },
   'lich-su': { page: history, title: 'Lịch sử', login: true },
   'cai-dat': { page: settings, title: 'Cài đặt' },
   'gioi-thieu': { page: about, title: 'Giới thiệu' },
@@ -36,7 +45,7 @@ function shell() {
   $('#app').innerHTML = `
   <aside class="sidebar">
     ${brand}
-    <nav>${nav('', 'home', 'Trang chủ')}${nav('giai-bai-tap', 'calc', 'Giải bài tập')}${nav('gia-su', 'users', 'Gia sư')}${nav('luyen-tap', 'target', 'Luyện tập')}</nav>
+    <nav>${nav('', 'home', 'Trang chủ')}${nav('giai-bai-tap', 'calc', 'Giải bài tập')}${nav('gia-su', 'users', 'Gia sư')}${nav('luyen-tap', 'target', 'Luyện tập')}${nav('thi-thu', 'cap', 'Thi thử')}${nav('lop-hoc', 'users', 'Lớp học')}${nav('khoa-hoc', 'book', 'Khóa học')}${nav('thanh-tich', 'trophy', 'Thành tích')}</nav>
     <hr>
     <nav>${nav('lich-su', 'history', 'Lịch sử')}${nav('cai-dat', 'gear', 'Cài đặt')}${nav('gioi-thieu', 'info', 'Giới thiệu')}${u?.role === 'admin' ? nav('quan-tri', 'shield', 'Quản trị') : ''}</nav>
     <div class="promo">${icon('trophy')}<p>${t('Học tốt hơn')}<br>${t('cùng Thaiphu Exam!')}</p>${icon('chart')}</div>
@@ -53,6 +62,8 @@ function shell() {
       : `<a class="btn small" href="#/dang-nhap">${t('Đăng nhập')}</a>`}
         ${u ? `<div class="menu" hidden>
           <p><b>${esc(u.name)}</b><small>${esc(u.email)}</small>${state.usage?.limit != null ? `<small data-usage></small>` : ''}</p>
+          <a href="#/khoa-hoc">${icon('book')} ${t('Khóa học')}</a>
+          <a href="#/thanh-tich">${icon('trophy')} ${t('Thành tích')}</a>
           <a href="#/cai-dat">${icon('gear')} ${t('Cài đặt')}</a>
           <a href="#/gioi-thieu">${icon('info')} ${t('Giới thiệu')}</a>
           ${u.role === 'admin' ? `<a href="#/quan-tri">${icon('shield')} ${t('Quản trị')}</a>` : ''}

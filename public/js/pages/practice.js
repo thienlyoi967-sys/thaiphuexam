@@ -63,6 +63,10 @@ style.textContent = `
 .lt-days{display:flex;gap:.3rem}
 .lt-days span{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;border:1px solid var(--line2);font-size:.64rem;color:var(--muted)}
 .lt-days span.done{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:700}
+.lt-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
+.lt-links a{display:flex;gap:.55rem;align-items:center;padding:.65rem .75rem;border:1px solid var(--line2);border-radius:16px;background:var(--inset);color:var(--text);text-decoration:none}
+.lt-links .ic{flex:none;color:var(--cyan)}
+.lt-links b{display:block;font-size:.92rem;line-height:1.25}.lt-links small{display:block;font-size:.74rem;color:var(--muted)}
 @media print{#print-root .lt-pq{break-inside:avoid;margin:0 0 .9rem}#print-root .lt-po{display:flex;gap:.4rem;padding-left:1rem}#print-root .md p{margin:.1rem 0}#print-root .lt-pkey{break-before:page}}`;
 document.head.append(style);
 
@@ -101,6 +105,10 @@ export function render(view, params) {
       <div><h1>${t('Luyện')} <span>${t('tập')}</span></h1><p>${t('Thi thử, xin gợi ý và ôn lại những câu làm sai.')}</p></div>
     </header>
     <div class="lt-streak" data-streak hidden></div>
+    <div class="lt-links">
+      <a href="#/thi-thu">${icon('cap')}<span><b>${t('Thi thử tốt nghiệp')}</b><small>${t('Đề 3 phần, tính giờ')}</small></span></a>
+      <a href="#/lop-hoc">${icon('users')}<span><b>${t('Lớp học')}</b><small>${t('Vào lớp, làm bài được giao')}</small></span></a>
+    </div>
     <div class="tabs" role="tablist">${TABS.map(([id, label, ic]) => `<button type="button" role="tab" data-tab="${id}">${icon(ic)} ${t(label)}</button>`).join('')}</div>
     <section class="panel stack" data-pane="thi"></section>
     <section class="panel stack" data-pane="goiy"></section>

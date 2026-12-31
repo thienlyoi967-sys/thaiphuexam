@@ -9,6 +9,9 @@ import './src/routes/admin.js';
 import './src/routes/groq.js';
 import './src/routes/giasu-ai.js';
 import './src/routes/luyen-tap.js';
+import './src/routes/thi-thu.js';
+import './src/routes/lop-hoc.js';
+import './src/routes/khoa-hoc.js';
 
 /** Chống CSRF: yêu cầu thay đổi dữ liệu phải đến từ chính trang web này. */
 function checkOrigin(req) {
