@@ -6,6 +6,8 @@ import { PROVIDERS, aiSettings, askAI, dayStart } from '../ai.js';
 import { config } from '../config.js';
 import { str } from './common.js';
 import { hasSupabaseAuth, sbRequest } from '../supabase.js';
+import { usersById } from './lop-hoc.js';
+import { forgetUser } from './truong-hoc.js';
 
 const admin = { auth: true, admin: true };
 
@@ -150,16 +152,20 @@ route('POST', '/api/admin/users/:id/reset-password', admin, async ({ user, param
 });
 
 route('DELETE', '/api/admin/users/:id', admin, async ({ user, params }) => {
+  const name = (await usersById([params.id]).catch(() => []))[0]?.name;
   if (hasSupabaseAuth()) {
     for (const table of ['profiles', 'users']) {
       try {
         await sbRequest(`${table}?id=eq.${encodeURIComponent(params.id)}`, { method: 'DELETE' });
+        // Chỉ dọn bài tập, tin nhắn, tài liệu khi tài khoản đã thật sự mất.
+        if (!(await usersById([params.id])).length) await forgetUser(params.id, name);
         return { ok: true };
       } catch {}
     }
   }
   target(user, params.id);
   run('DELETE FROM users WHERE id=?', params.id);
+  await forgetUser(params.id, name);
   return { ok: true };
 });
 

@@ -8,11 +8,9 @@ function restUrl(table, query = '') {
 }
 
 export async function sbRequest(table, { method = 'GET', query = '', body, prefer } = {}) {
-  const headers = {
-    apikey: config.supabaseServiceKey,
-    Authorization: `Bearer ${config.supabaseServiceKey}`,
-    'Content-Type': 'application/json'
-  };
+  const headers = { apikey: config.supabaseServiceKey, 'Content-Type': 'application/json' };
+  // Khóa cũ (eyJ...) cần thêm Authorization; khóa mới (sb_secret_...) không phải JWT nên chỉ gửi ở "apikey".
+  if (!config.supabaseServiceKey.startsWith('sb_')) headers.Authorization = `Bearer ${config.supabaseServiceKey}`;
   if (prefer) headers.Prefer = prefer;
 
   const res = await fetch(restUrl(table, query), {

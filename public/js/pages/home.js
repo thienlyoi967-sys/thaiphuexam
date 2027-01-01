@@ -49,7 +49,10 @@ export function render(view) {
     <h3>${t('Học cùng thầy cô')}</h3>
     <a href="#/khoa-hoc">${icon('book')}<span><b>${t('Khóa học')}</b>${t('bài giảng của giáo viên')}</span></a>
     <a href="#/thanh-tich">${icon('trophy')}<span><b>${t('Thành tích')}</b>${t('giấy khen của bạn')}</span></a>
-    <a href="#/lop-hoc">${icon('users')}<span><b>${t('Lớp học')}</b>${t('làm bài được giao')}</span></a>
+    <a href="#/lop-hoc">${icon('users')}<span><b>${t('Lớp học')}</b>${t('đề thi của lớp')}</span></a>
+    <a href="#/bai-tap">${icon('task')}<span><b>${t('Bài tập')}</b>${t('thầy cô giao')}</span></a>
+    <a href="#/tin-nhan">${icon('chat')}<span><b>${t('Tin nhắn')}</b>${t('với giáo viên')}</span></a>
+    <a href="#/thu-vien">${icon('folder')}<span><b>${t('Thư viện')}</b>${t('tài liệu học tập')}</span></a>
   </section>`;
 
   // Báo cho quản trị viên có giáo viên chờ duyệt, và cho học sinh có giấy khen mới.

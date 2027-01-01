@@ -6,6 +6,7 @@ import { HttpError, rateLimit } from '../http.js';
 import { db, get, all } from '../db.js';
 import { hasSupabaseAuth, sbRequest } from '../supabase.js';
 import { SUBJECTS } from '../ai.js';
+import { notify } from '../notify.js';
 import { pickIds, printable } from './luyen-tap.js';
 import { api, store, FORMATS, buildPaper, paperById, startExam, settle, gradeExam, cleanAnswers } from './thi-thu.js';
 
@@ -274,6 +275,8 @@ api('POST', '/api/lop/:id/giao', async ({ user, params, body }) => {
   if ((await store.find('lop_assignments', { class_id: Number(room.id) }, { select: 'id' })).length >= MAX_ASSIGNMENTS) throw new HttpError(400, 'Lớp đã có quá nhiều bài. Hãy xóa bớt bài cũ.');
   const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 80) || paper.title;
   const item = await store.insert('lop_assignments', { class_id: Number(room.id), paper_id: Number(paper.id), title, due_at: dueAt, created_at: Date.now() });
+  const members = await store.find('lop_members', { class_id: Number(room.id) }, { select: 'user_id' });
+  await notify(members.map((m) => m.user_id), { kind: 'bai_moi', title: `Đề mới: ${title}`, body: `Lớp ${room.name}`, link: `lop-hoc/${Number(room.id)}` });
   return { id: Number(item.id) };
 });
 

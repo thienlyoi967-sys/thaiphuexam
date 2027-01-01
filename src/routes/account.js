@@ -8,6 +8,7 @@ import { aiSettings, usedToday } from '../ai.js';
 import { config } from '../config.js';
 import { hasSupabaseAuth, sbRequest } from '../supabase.js';
 import { publicUser, settingsOf, str, pickLevel, parseImage } from './common.js';
+import { forgetUser } from './truong-hoc.js';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const enc = (v) => encodeURIComponent(String(v));
@@ -238,6 +239,7 @@ route('POST', '/api/account/delete', { auth: true }, async ({ req, res, user, bo
     }
     await destroySession(req, res);
     await sbRequest('users', { method: 'DELETE', query: `id=eq.${enc(user.id)}` });
+    await forgetUser(user.id, user.name);
     return { ok: true };
   }
   if (user.role === 'admin' && get("SELECT COUNT(*) n FROM users WHERE role='admin'").n <= 1) {
@@ -245,5 +247,6 @@ route('POST', '/api/account/delete', { auth: true }, async ({ req, res, user, bo
   }
   await destroySession(req, res);
   run('DELETE FROM users WHERE id=?', user.id);
+  await forgetUser(user.id, user.name);
   return { ok: true };
 });

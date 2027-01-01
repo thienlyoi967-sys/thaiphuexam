@@ -8,6 +8,7 @@ export function setLang(value) {
 export const t = (text) => (current === 'en' ? EN[text] ?? text : text);
 
 const EN = {
+  'Bài tập': 'Homework', 'Tin nhắn': 'Messages', 'Thư viện': 'Library', 'Mở menu': 'Open menu',
   // Điều hướng và khung trang
   'Trang chủ': 'Home', 'Giải bài tập': 'Solve', 'Giải bài': 'Solve', 'Gia sư': 'Tutor', 'Lịch sử': 'History', 'Cài đặt': 'Settings', 'Giới thiệu': 'About', 'Quản trị': 'Admin', 'Đăng nhập': 'Log in', 'Đăng ký': 'Sign up', 'Đăng xuất': 'Log out',
   'Học tốt hơn': 'Learn better', 'cùng Thaiphu Exam!': 'with Thaiphu Exam!', 'Tìm kiếm bài tập, môn học…': 'Search exercises, subjects…', 'Đổi giao diện': 'Change theme', 'Thông báo': 'Notifications', 'Tài khoản': 'Account',

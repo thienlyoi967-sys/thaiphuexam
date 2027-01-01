@@ -12,6 +12,10 @@ import './src/routes/luyen-tap.js';
 import './src/routes/thi-thu.js';
 import './src/routes/lop-hoc.js';
 import './src/routes/khoa-hoc.js';
+import './src/routes/truong-hoc.js';
+import './src/routes/bai-tap.js';
+import './src/routes/tin-nhan.js';
+import './src/routes/thu-vien.js';
 
 /** Chống CSRF: yêu cầu thay đổi dữ liệu phải đến từ chính trang web này. */
 function checkOrigin(req) {
@@ -28,12 +32,18 @@ async function handleApi(req, res, url) {
   const session = await currentSession(req);
   if (match.options.auth && !session) throw new HttpError(401, 'Vui lòng đăng nhập để tiếp tục.');
   if (match.options.admin && session.user.role !== 'admin') throw new HttpError(403, 'Bạn không có quyền truy cập.');
-  const body = req.method === 'GET' ? {} : await readJson(req, match.options.bodyLimit || 256 * 1024);
-  const result = await match.handler({
-    req, res, body, params: match.params, query: url.searchParams, ip: clientIp(req),
-    user: session?.user || null, sessionHash: session?.hash
-  });
-  if (result !== undefined && !res.headersSent) sendJson(req, res, 200, result);
+  // Route nhận dữ liệu lớn có thể từ chối sớm, trước khi đọc vào bộ nhớ.
+  const release = match.options.gate?.({ user: session?.user });
+  try {
+    const slow = release && setTimeout(() => req.destroy(), 180_000);
+    let body;
+    try { body = req.method === 'GET' ? {} : await readJson(req, match.options.bodyLimit || 256 * 1024); } finally { clearTimeout(slow); }
+    const result = await match.handler({
+      req, res, body, params: match.params, query: url.searchParams, ip: clientIp(req),
+      user: session?.user || null, sessionHash: session?.hash
+    });
+    if (result !== undefined && !res.headersSent) sendJson(req, res, 200, result);
+  } finally { release?.(); }
 }
 
 export const server = http.createServer(async (req, res) => {
