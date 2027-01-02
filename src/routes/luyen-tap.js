@@ -197,23 +197,34 @@ Công thức viết bằng LaTeX trong $...$. Không bịa dữ kiện. Người
 
 // Giới hạn lượt gọi AI để một người không dùng hết hạn mức chung.
 const used = new Map();
-const running = new Set();
+const running = new Map(); // userId -> timer tự giải phóng nếu treo
+
 export function takeTurn(user) {
   const key = `${dayStart()}:${user.id}`;
   const limit = Number(env('LUYEN_TAP_LUOT_NGAY', '30')) || 30;
   if (running.has(user.id)) throw new HttpError(429, 'Đợi yêu cầu trước xong đã nhé.');
-  if (user.role !== 'admin' && (used.get(key) || 0) >= limit) throw new HttpError(429, 'Bạn đã dùng hết lượt AI luyện tập hôm nay.');
+  if (user.role !== 'admin' && (used.get(key) || 0) >= limit) {
+    throw new HttpError(429, 'Bạn đã dùng hết lượt AI luyện tập hôm nay.');
+  }
   rateLimit(`luyen-tap:${user.id}`, 6, 60_000);
   used.set(key, (used.get(key) || 0) + 1);
-  running.add(user.id);
+
+  const timer = setTimeout(() => running.delete(user.id), 180_000);
+  timer.unref?.();
+  running.set(user.id, timer);
+
+  let released = false;
   return (ok) => {
+    if (released) return;
+    released = true;
+    const t = running.get(user.id);
+    if (t) clearTimeout(t);
     running.delete(user.id);
-    if (!ok) used.set(key, used.get(key) - 1);
+    if (!ok) used.set(key, Math.max(0, (used.get(key) || 1) - 1));
   };
 }
 
 /* ---------- Đọc câu trả lời của AI (dạng chữ, tránh JSON vì LaTeX dễ làm hỏng) ---------- */
-// Bỏ vạch ngăn và dấu ** bị thừa một bên (giữ nguyên chữ in đậm đủ cặp).
 const clean = (s) => {
   const out = String(s || '').replace(/^\s*(```\w*|---+|\*\*\*+)\s*$/gm, '').trim();
   return (out.match(/\*\*/g) || []).length % 2 ? out.replace(/^\*\*\s*|\s*\*\*$/, '').trim() : out;
@@ -246,7 +257,6 @@ export function parseChecks(text) {
 
 const ANGLES = ['Mức nhận biết và thông hiểu.', 'Mức vận dụng.', 'Chọn kiến thức học kỳ 1.', 'Chọn kiến thức học kỳ 2.', 'Chọn các dạng bài hay gặp trong đề kiểm tra.'];
 
-/** Tạo một đợt câu hỏi, rồi cho AI giải lại mà không xem đáp án; câu nào lệch thì bỏ. */
 async function makeBatch(subject, grade, angle, topic = '') {
   const only = topic ? `\nChỉ hỏi đúng chủ đề «${topic}». Nếu đây không phải nội dung học của môn ${SUBJECTS[subject]} hoặc không phù hợp lứa tuổi thì không soạn câu nào, chỉ trả lời: KHÔNG PHÙ HỢP.` : '';
   const text = await askCloudflare(SYSTEM, `Soạn ${BATCH} câu trắc nghiệm môn ${SUBJECTS[subject]} lớp ${grade}. ${angle}${only}
@@ -280,13 +290,11 @@ export const shuffle = (list) => {
   return a;
 };
 
-// Câu có nhắc tới chữ cái phương án thì giữ nguyên thứ tự đáp án để không bị lệch.
 export const fixedOrder = (q) => /(đáp án|phương án|câu|cả)\s+[ABCD](?![\p{L}])|[ABCD]\s+và\s+[ABCD](?![\p{L}])|tất cả (đều|các)|đáp án trên/u.test(`${q.options.join(' | ')} | ${q.explanation}`);
 
 /* ---------- Đề thi ---------- */
 const orderFor = (q) => (fixedOrder(q) ? [0, 1, 2, 3] : shuffle([0, 1, 2, 3]));
 
-/** Đề để in: có luôn đáp án, không tính giờ, không chấm, không ghi vào tiến bộ. */
 export async function printable(subject, grade, topic, ids) {
   const found = new Map((await store.questions(ids)).map((q) => [q.id, q]));
   const questions = ids.filter((id) => found.has(id)).map((id) => {
@@ -301,7 +309,7 @@ export async function printable(subject, grade, topic, ids) {
 async function startAttempt(user, subject, grade, ids, topic = '') {
   const found = new Map((await store.questions(ids)).map((q) => [q.id, q]));
   const items = ids.filter((id) => found.has(id)).map((id) => ({ id, order: orderFor(found.get(id)) }));
-  if (topic && items.length) items[0].t = topic; // tên chủ đề đi kèm đề, không cần thêm cột
+  if (topic && items.length) items[0].t = topic;
   if (!items.length) throw new HttpError(503, 'Chưa đủ câu hỏi để tạo đề. Hãy thử lại.');
   const now = Date.now();
   const attempt = await store.createAttempt({
@@ -310,7 +318,6 @@ async function startAttempt(user, subject, grade, ids, topic = '') {
   return view(attempt);
 }
 
-/** Dữ liệu gửi cho trình duyệt. Chưa nộp bài thì không có đáp án và giải thích. */
 async function view(attempt) {
   const found = new Map((await store.questions(attempt.items.map((i) => i.id))).map((q) => [q.id, q]));
   const done = attempt.submitted_at != null;
@@ -341,7 +348,6 @@ api('GET', '/api/luyen-tap', async ({ user }) => {
   return { ai: aiReady(), mistakes: list.length };
 });
 
-/** Chọn câu cho một đề (dùng lại kho, thiếu thì nhờ AI soạn thêm). */
 export async function pickIds(user, body) {
   const subject = Object.hasOwn(SUBJECTS, body.subject) && body.subject !== 'auto' ? body.subject : 'math';
   const grade = Math.min(12, Math.max(1, Math.round(Number(body.grade)) || 9));
@@ -362,7 +368,6 @@ export async function pickIds(user, body) {
     try {
       release = takeTurn(user);
       const start = crypto.randomInt(ANGLES.length);
-      // Đề theo chủ đề không chia theo học kỳ.
       const angles = name ? [ANGLES[0], ANGLES[1], ANGLES[4]] : ANGLES;
       const results = await Promise.allSettled(Array.from({ length: batches }, (_, i) => makeBatch(subject, grade, angles[(start + i) % angles.length], name)));
       const made = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
@@ -380,7 +385,6 @@ export async function pickIds(user, body) {
         pool = await store.candidates(subject, grade, topicKey);
       }
     } catch (err) {
-      // Ngân hàng đã có sẵn đủ vài câu thì vẫn cho làm bài, kể cả khi AI đang lỗi hoặc hết lượt.
       if (pool.length < Math.min(count, 3)) throw err;
     } finally {
       release?.(ok);
@@ -409,7 +413,7 @@ api('POST', '/api/luyen-tap/de/:id/nop', async ({ user, params, body }) => {
   const found = new Map((await store.questions(attempt.items.map((i) => i.id))).map((q) => [q.id, q]));
   const graded = attempt.items.map((item, n) => {
     const q = found.get(item.id);
-    const chosen = answers[n] == null ? null : item.order[answers[n]]; // đổi về thứ tự gốc
+    const chosen = answers[n] == null ? null : item.order[answers[n]];
     return { q, chosen, right: Boolean(q) && chosen === q.answer };
   });
   const now = Date.now();
@@ -430,7 +434,6 @@ api('POST', '/api/luyen-tap/cau/:id/bao-sai', async ({ user, params }) => {
   if (!q) throw new HttpError(404, 'Không tìm thấy câu hỏi.');
   const who = new Set(String(q.reporters || '').split(',').filter(Boolean));
   who.add(String(user.id));
-  // Quản trị viên báo là ẩn ngay; người dùng thường thì cần 2 người khác nhau.
   const hidden = q.hidden || user.role === 'admin' || who.size >= 2;
   await store.saveReport(q.id, [...who].join(','), hidden);
   await store.removeMistake(String(user.id), q.id);
@@ -531,11 +534,8 @@ api('POST', '/api/luyen-tap/tuong-tu', ({ user, body }) => helper(user, body,
 /* ---------- Bảng tiến bộ (chỉ tính từ điểm thi đã lưu, không gọi AI) ---------- */
 const DAY = 86_400_000;
 const VN = 7 * 3600_000;
-// Tuần bắt đầu từ thứ Hai, theo giờ Việt Nam (ngày 01/01/1970 là thứ Năm).
 const weekOf = (ms) => Math.floor((Math.floor((ms + VN) / DAY) + 3) / 7);
-
-const dayOf = (ms) => Math.floor((ms + VN) / DAY); // ngày theo giờ Việt Nam
-// Ngày được tính: nộp một đề và trả lời ít nhất một nửa số câu.
+const dayOf = (ms) => Math.floor((ms + VN) / DAY);
 const studied = (r) => {
   const answered = (r.answers || []).filter((a) => a != null).length;
   return answered > 0 && answered * 2 >= r.items.length;
@@ -544,7 +544,6 @@ export function streakOf(list, now = Date.now()) {
   const days = new Set(list.filter(studied).map((r) => dayOf(r.submitted_at)));
   const today = dayOf(now);
   let current = 0;
-  // Hôm nay chưa học thì chuỗi tính đến hôm qua vẫn còn.
   for (let d = days.has(today) ? today : today - 1; days.has(d); d--) current++;
   let best = 0;
   let length = 0;
@@ -564,7 +563,6 @@ export function summarize(list, now = Date.now()) {
   const sum = (rows) => rows.reduce((a, r) => ({ exams: a.exams + 1, score: a.score + Number(r.score || 0), questions: a.questions + r.items.length }), { exams: 0, score: 0, questions: 0 });
   const percent = (x) => (x.questions ? Math.round((x.score / x.questions) * 100) : null);
   const pack = (rows) => { const x = sum(rows); return { exams: x.exams, questions: x.questions, percent: percent(x) }; };
-  // Đề ôn lại gộp nhiều môn được lưu với lớp 0.
   const subjects = [...new Set(list.filter((r) => Number(r.grade) > 0).map((r) => r.subject))];
   const current = weekOf(now);
   return {
@@ -579,7 +577,6 @@ export function summarize(list, now = Date.now()) {
   };
 }
 
-// Nơi khác (thi thử) đăng ký thêm lịch sử làm bài để tính chuỗi ngày.
 export const studySources = [];
 api('GET', '/api/luyen-tap/tien-bo', async ({ user }) => {
   const id = String(user.id);
@@ -589,7 +586,6 @@ api('GET', '/api/luyen-tap/tien-bo', async ({ user }) => {
 });
 
 /* ---------- Bắt lỗi AI ---------- */
-// Đáp án được mã hóa rồi gửi kèm đề, nên không cần bảng mới và người làm không đọc được.
 const secret = crypto.createHash('sha256').update(`bat-loi|${env('CLOUDFLARE_API_TOKEN') || env('SUPABASE_SERVICE_ROLE_KEY') || crypto.randomUUID()}`).digest();
 function seal(data) {
   const iv = crypto.randomBytes(12);
@@ -608,129 +604,4 @@ function unseal(token) {
 
 export function parseHunt(text) {
   const head = /^[ \t]*(?:#{1,6}[ \t]*)?\*{0,2}(ĐỀ(?:[ \t]+BÀI)?|BƯỚC[ \t]*SAI|BƯỚC[ \t]*\d+|VÌ[ \t]*SAO(?:[ \t]*SAI)?|SỬA[ \t]*LẠI)\*{0,2}[ \t]*(?=[:.\-*]|$)[ \t*:.\-]*/imu;
-  const parts = String(text).normalize('NFC').replace(/\r/g, '').split(new RegExp(head.source, 'imu'));
-  const out = { problem: '', steps: [], wrong: 0, why: '', fix: '' };
-  for (let i = 1; i < parts.length; i += 2) {
-    const name = parts[i].toUpperCase().replace(/\s+/g, ' ');
-    const body = clean(parts[i + 1]);
-    if (name.startsWith('ĐỀ')) out.problem = body;
-    else if (/BƯỚC ?SAI/.test(name)) out.wrong = Number(/\d+/.exec(body)?.[0] || 0);
-    else if (name.startsWith('BƯỚC')) { if (Number(/\d+/.exec(name)[0]) === out.steps.length + 1) out.steps.push(body); }
-    else if (name.startsWith('VÌ')) out.why = body;
-    else out.fix = body;
-  }
-  const ok = out.problem.length >= 5 && out.steps.length >= 3 && out.steps.length <= 7 && out.steps.every(Boolean)
-    && out.wrong >= 1 && out.wrong <= out.steps.length && out.why && out.fix
-    && !out.steps.some((x) => /cố ý|\(sai\)|bước sai|sai ở đây/iu.test(x));
-  return ok ? out : null;
-}
-
-const HUNT_SUBJECTS = ['math', 'physics', 'chemistry', 'informatics'];
-
-async function makeHunt(subject, grade) {
-  const at = crypto.randomInt(2, 5);
-  const made = parseHunt(await askCloudflare(SYSTEM, `Soạn một bài "bắt lỗi" môn ${SUBJECTS[subject]} lớp ${grade}. ${ANGLES[crypto.randomInt(ANGLES.length)]}
-Viết đề bài và lời giải đúng 4 bước. CỐ Ý làm sai DUY NHẤT ở bước ${at} (sai dấu, sai công thức, tính nhầm hoặc lập luận sai); các bước trước đó đúng hoàn toàn, các bước sau tính tiếp từ kết quả sai. Trong 4 bước không được để lộ là có lỗi.
-Viết đúng mẫu, không thêm lời dẫn:
-### ĐỀ
-...
-### BƯỚC 1
-...
-### BƯỚC 2
-...
-### BƯỚC 3
-...
-### BƯỚC 4
-...
-### BƯỚC SAI: ${at}
-### VÌ SAO SAI
-...
-### SỬA LẠI
-(viết lại cho đúng từ bước sai đến đáp án)`, 2500));
-  if (!made) return null;
-  const paper = `${made.problem}\n\n${made.steps.map((x, i) => `Bước ${i + 1}: ${x}`).join('\n')}`;
-  const checked = parseChecks(await askCloudflare(SYSTEM, `Dưới đây là một đề bài và lời giải theo từng bước, có thể có lỗi. Tự tính lại từng bước rồi tìm bước ĐẦU TIÊN bị sai. Dòng cuối ghi đúng dạng "KQ 1: <chữ cái>", trong đó A = bước 1, B = bước 2, C = bước 3, D = bước 4, còn 0 = không bước nào sai.\n\n${paper}`, 2000));
-  // Người soạn và người soát phải chỉ cùng một bước thì mới dùng.
-  return checked.has(1) && checked.get(1) !== made.wrong - 1 ? null : made;
-}
-
-api('POST', '/api/luyen-tap/bat-loi', async ({ user, body }) => {
-  const subject = HUNT_SUBJECTS.includes(body.subject) ? body.subject : 'math';
-  const grade = Math.min(12, Math.max(1, Math.round(Number(body.grade)) || 9));
-  const release = takeTurn(user);
-  let ok = false;
-  try {
-    const made = (await makeHunt(subject, grade)) || (await makeHunt(subject, grade));
-    if (!made) throw new HttpError(502, 'AI chưa soạn được bài đủ chắc chắn. Hãy bấm tạo lại.');
-    ok = true;
-    const token = seal({ u: String(user.id), w: made.wrong, why: made.why, fix: made.fix, exp: Date.now() + DAY });
-    return { token, problem: made.problem, steps: made.steps };
-  } finally { release(ok); }
-});
-
-api('POST', '/api/luyen-tap/bat-loi/tra-loi', async ({ user, body }) => {
-  const data = unseal(body.token);
-  if (!data || data.u !== String(user.id) || data.exp < Date.now()) throw new HttpError(400, 'Bài này đã hết hạn. Hãy tạo bài khác.');
-  return { correct: Number(body.step) === data.w, wrong: data.w, why: data.why, fix: data.fix };
-});
-
-/* ---------- Dạy lại cho AI ---------- */
-const OPENING = 'Mình sẽ giảng cho bạn chủ đề này. Bạn hỏi đi.';
-
-api('POST', '/api/luyen-tap/day-lai', async ({ user, body }) => {
-  const topic = String(body.topic || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-  if (topic.length < 3) throw new HttpError(400, 'Hãy nhập chủ đề bạn muốn giảng.');
-  const history = (Array.isArray(body.history) ? body.history : []).slice(-12)
-    .map((m) => ({ role: m?.role === 'ai' ? 'assistant' : 'user', content: String(m?.text || '').trim().slice(0, 1500) }))
-    .filter((m) => m.content);
-  const finish = Boolean(body.finish);
-  if (finish && !history.some((m) => m.role === 'user')) throw new HttpError(400, 'Bạn giảng ít nhất một lượt rồi mới nhận xét được.');
-  if (!finish && history.length && history.at(-1).role !== 'user') throw new HttpError(400, 'Hãy viết phần giảng của bạn.');
-  if (history[0]?.role === 'assistant') history.unshift({ role: 'user', content: OPENING });
-
-  const safety = 'Chỉ nói chuyện học. Nếu người học kể chuyện buồn, nguy hiểm hoặc muốn làm hại bản thân, hãy khuyên họ nói ngay với người lớn tin cậy hoặc gọi Tổng đài bảo vệ trẻ em 111.';
-  const system = finish
-    ? `${SYSTEM}\nNgười học vừa giảng lại chủ đề "${topic}". Hãy nhận xét thẳng thắn và tử tế, không khen quá lời. ${safety}`
-    : `Bạn đóng vai Bin, một bạn cùng lớp chưa hiểu chủ đề "${topic}" và đang nghe người học giảng. Xưng "mình", gọi "bạn". Mỗi lượt chỉ viết 1 đến 3 câu ngắn, hỏi đúng MỘT câu: hỏi chỗ chưa rõ, xin ví dụ, hoặc nêu một chỗ hay hiểu nhầm để bạn ấy sửa. Không tự giảng, không đưa đáp án. Viết tiếng Việt, công thức trong $...$, không dùng chữ Trung Quốc. ${safety}`;
-  const last = finish
-    ? 'Thôi đóng vai. Hãy nhận xét phần mình đã giảng theo mẫu:\n### Mức hiểu: (Chưa vững / Khá / Vững)\n### Bạn làm tốt\n### Chỗ sai hoặc còn mơ hồ\n### Nên ôn thêm'
-    : history.length ? history.pop().content : OPENING;
-
-  const release = takeTurn(user);
-  let ok = false;
-  try {
-    const reply = await askCloudflare(system, last, finish ? 2000 : 600, history);
-    ok = true;
-    return { reply };
-  } finally { release(ok); }
-}, { bodyLimit: 128 * 1024 });
-
-/* ---------- Soát bài của mình ---------- */
-export function cutReview(text) {
-  const all = String(text).normalize('NFC');
-  const start = /^[ \t]*(?:#{1,6}[ \t]*)?\*{0,2}KẾT[ \t]*QUẢ/imu.exec(all);
-  return start ? all.slice(start.index).trim() : '';
-}
-
-api('POST', '/api/luyen-tap/soat-bai', async ({ user, body }) => {
-  const work = String(body.solution || '').trim().slice(0, 6000);
-  if (work.length < 3) throw new HttpError(400, 'Hãy nhập bài làm của bạn.');
-  return helper(user, body, `Soát bài làm của học sinh cho đề bài ở cuối. Trước hết tự giải nháp ngắn trong phần NHÁP rồi mới so từng bước. Trong các phần sau phần NHÁP không được giải hộ và không viết đáp án cuối.
-Viết đúng mẫu:
-### NHÁP
-...
-### KẾT QUẢ
-(ghi "Đúng" hoặc "Có lỗi")
-### SAI TỪ BƯỚC
-(trích đúng dòng sai đầu tiên trong bài làm; nếu đúng hết ghi "Không có")
-### VÌ SAO
-...
-### GỢI Ý SỬA
-(gợi ý để tự sửa; nếu đúng hết thì góp ý trình bày)
-
-BÀI LÀM CỦA HỌC SINH:
-${work}`, (text) => {
-    const review = cutReview(text);
-    return review ? { review } : null;
-  });
-}, { bodyLimit: 64 * 1024 });
+  const parts = String(text).normalize('NFC').replace(/\r/g, '').split(new RegExp(head
