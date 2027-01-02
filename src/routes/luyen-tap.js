@@ -604,4 +604,17 @@ function unseal(token) {
 
 export function parseHunt(text) {
   const head = /^[ \t]*(?:#{1,6}[ \t]*)?\*{0,2}(ĐỀ(?:[ \t]+BÀI)?|BƯỚC[ \t]*SAI|BƯỚC[ \t]*\d+|VÌ[ \t]*SAO(?:[ \t]*SAI)?|SỬA[ \t]*LẠI)\*{0,2}[ \t]*(?=[:.\-*]|$)[ \t*:.\-]*/imu;
-  const parts = String(text).normalize('NFC').replace(/\r/g, '').split(new RegExp(head
+  const parts = String(text).normalize('NFC').replace(/\r/g, '').split(head);
+  const out = {};
+  for (let i = 1; i < parts.length - 1; i += 2) {
+    const key = String(parts[i] || '').toUpperCase().replace(/\s+/g, ' ').trim();
+    const val = clean(parts[i + 1] || '');
+    if (key.startsWith('ĐỀ')) out.problem = val;
+    else if (key.startsWith('BƯỚC')) out.wrongStep = val;
+    else if (key.startsWith('VÌ')) out.reason = val;
+    else if (key.startsWith('SỬA')) out.fix = val;
+  }
+  return out;
+}
+
+export { seal, unseal };
